@@ -95,7 +95,7 @@ class TempWorkspaceMixin:
         config["paths"]["env_files"] = []
         import os
         old = os.environ.get("OPENROUTER_API_KEY")
-        os.environ["OPENROUTER_API_KEY"] = "sk-or-test-SECRET-123456789"
+        os.environ["OPENROUTER_API_KEY"] = "translator-transport-test-token"
         self.addCleanup(lambda: os.environ.pop("OPENROUTER_API_KEY", None) if old is None
                         else os.environ.__setitem__("OPENROUTER_API_KEY", old))
         t = cli.build_translator(config, mode, transport=transport, dictionary_path=dict_path)
@@ -508,7 +508,7 @@ class TestSelfReviewLoop(unittest.TestCase, TempWorkspaceMixin):
         self.assertEqual(tr2["6_communication"]["turn_length"], GOOD_LENGTH)
         # Payload privacy: only the field, value, definition and style examples are sent; no key, no free text.
         sent = json.dumps([c[1] for c in mock.calls])
-        self.assertNotIn("sk-or-test-SECRET", sent)
+        self.assertNotIn("translator-transport-test-token", sent)
         self.assertIn("6_communication.turn_length", sent)
         self.assertNotIn("SYN-0001", sent)
 
@@ -676,7 +676,7 @@ class TestSecretsAndSvg(unittest.TestCase):
             self.assertEqual(load_json(root / "out" / "usage_summary.json")["api_calls"], 0)
 
     def test_api_key_never_in_errors(self):
-        secret = "sk-or-v1-abcdefSECRET0123456789"
+        secret = "translator-error-redaction-test-token"
 
         def boom(url, headers, payload, timeout):
             raise RuntimeError(f"connection refused for {headers['Authorization']}")
@@ -730,7 +730,7 @@ class TestSecretsAndSvg(unittest.TestCase):
         mock = MockTransport(drafts=[GOOD_LENGTH],
                              verdicts=[{"verdict": "pass", "issues": [], "revised_phrase": GOOD_LENGTH}])
         import os
-        os.environ.setdefault("OPENROUTER_API_KEY", "sk-or-test-key-0000000000")
+        os.environ.setdefault("OPENROUTER_API_KEY", "translator-usage-test-token")
         t = cli.build_translator(CONFIG, "auto", transport=mock, dictionary_path=dict_path)
         src = out / "in"
         src.mkdir()
@@ -755,10 +755,10 @@ class TestSecretsAndSvg(unittest.TestCase):
         import os
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / ".env").write_text("# c\nOPENROUTER_API_KEY='sk-file-key'\n", encoding="utf-8")
+        (tmp / ".env").write_text("# c\nOPENROUTER_API_KEY='translator-env-file-test-token'\n", encoding="utf-8")
         old = os.environ.pop("OPENROUTER_API_KEY", None)
         try:
-            self.assertEqual(find_api_key([tmp / "missing.env", tmp / ".env"]), "sk-file-key")
+            self.assertEqual(find_api_key([tmp / "missing.env", tmp / ".env"]), "translator-env-file-test-token")
         finally:
             if old is not None:
                 os.environ["OPENROUTER_API_KEY"] = old

@@ -1,6 +1,5 @@
 .env
 .env.*
-!/.env.example
 /_archive/
 /output/
 __pycache__/
