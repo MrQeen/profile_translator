@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="800" viewBox="0 0 1240 800" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" xmlns:c2pa="http://c2pa.org/manifest">
+  <title>profile_translator v0.1.0 architecture</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .box { fill: #ffffff; stroke: #475569; stroke-width: 1.4; }
+      .in { fill: #eef2ff; stroke: #4f46e5; }
+      .tier { fill: #f8fafc; stroke: #64748b; }
+      .t0 { fill: #ecfdf5; stroke: #059669; }
+      .t1 { fill: #fffbeb; stroke: #d97706; }
+      .t2 { fill: #fef2f2; stroke: #dc2626; }
+      .out { fill: #f0f9ff; stroke: #0284c7; }
+      .llm { fill: #fdf4ff; stroke: #a21caf; }
+      .h { font-weight: 700; font-size: 14px; fill: #0f172a; }
+      .s { font-size: 12px; fill: #334155; }
+      .small { font-size: 11px; fill: #475569; }
+      .line { stroke: #475569; stroke-width: 1.4; fill: none; marker-end: url(#arrow); }
+      .dash { stroke: #a21caf; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1240" height="800" fill="#ffffff"/>
+  <text x="20" y="32" class="h" style="font-size:18px">profile_translator v0.1.0: four-tier field routing, single-source rendering and automatic self-review</text>
+
+  <!-- inputs -->
+  <rect x="20" y="60" width="230" height="110" rx="8" class="box in"/>
+  <text x="32" y="82" class="h">Input profile JSON</text>
+  <text x="32" y="102" class="s">synthetic_profile_generator/</text>
+  <text x="32" y="118" class="s">output/profile/*.json</text>
+  <text x="32" y="134" class="small">(batches/ skipped unless passed)</text>
+  <text x="32" y="150" class="s">id, stratum, 7 clinical blocks,</text>
+  <text x="32" y="164" class="s">optional persona narrative</text>
+
+  <rect x="20" y="190" width="230" height="74" rx="8" class="box in"/>
+  <text x="32" y="212" class="h">spec/field_routing.json</text>
+  <text x="32" y="232" class="s">60 registered clinical leaves</text>
+  <text x="32" y="248" class="s">+ name fields, unknown-field defaults</text>
+
+  <rect x="20" y="284" width="230" height="74" rx="8" class="box in"/>
+  <text x="32" y="306" class="h">evidence_bank.yaml</text>
+  <text x="32" y="326" class="s">field kind + note definitions</text>
+  <text x="32" y="342" class="s">(read only, used by the Drafter)</text>
+
+  <!-- router -->
+  <rect x="290" y="60" width="420" height="390" rx="8" class="box tier"/>
+  <text x="304" y="84" class="h">core/translator.py: four-tier router</text>
+  <text x="304" y="102" class="small">Same keys, order, nesting and array lengths as the input.</text>
+  <text x="304" y="114" class="small">Top-level metadata is deep-copied unchanged.</text>
+
+  <rect x="304" y="122" width="392" height="58" rx="6" class="box t0"/>
+  <text x="316" y="141" class="h">Tier 0A literal passthrough</text>
+  <text x="316" y="158" class="s">age, sex, ethnicity, education, language, married, living_*,</text>
+  <text x="316" y="173" class="s">hypertension, hyperlipidaemia, diabetes: native int / str / bool</text>
+
+  <rect x="304" y="188" width="392" height="58" rx="6" class="box t0"/>
+  <text x="316" y="207" class="h">Tier 0B control / dual-unit fields</text>
+  <text x="316" y="224" class="s">months / years kept; TXT shows months if under 12, else years.</text>
+  <text x="316" y="239" class="s">chronic_subphase, major_vci_pathway, bottleneck hints: hidden</text>
+
+  <rect x="304" y="254" width="392" height="58" rx="6" class="box t0"/>
+  <text x="316" y="273" class="h">Tier 0C free text and personal slots</text>
+  <text x="316" y="290" class="s">9 text slots + name / preferred_name; empty kept, line omitted.</text>
+  <text x="316" y="305" class="s">Unknown numbers, booleans, sentences: auto_passthrough</text>
+
+  <rect x="304" y="320" width="392" height="52" rx="6" class="box t1"/>
+  <text x="316" y="340" class="h">Tier 1 deterministic scale templates (no LLM)</text>
+  <text x="316" y="358" class="s">NIHSS at acute onset | mRS 0-5 definitions | MoCA /30 team record</text>
+
+  <rect x="304" y="380" width="392" height="58" rx="6" class="box t2"/>
+  <text x="316" y="399" class="h">Tier 2 clinical subtype / SP behaviour dictionary</text>
+  <text x="316" y="416" class="s">32 enum fields, 105 seeded values; strategic_location none kept.</text>
+  <text x="316" y="431" class="small">New snake_case enum fields from the generator are routed here too</text>
+
+  <!-- outputs A -->
+  <rect x="750" y="60" width="210" height="96" rx="8" class="box out"/>
+  <text x="762" y="80" class="h">Default output (JSON)</text>
+  <text x="762" y="98" class="s">&lt;case&gt;.translated.json</text>
+  <text x="762" y="114" class="s">usage_summary.json (totals)</text>
+  <text x="762" y="132" class="s">&lt;case&gt;.section3.json: 3.1-3.7</text>
+  <text x="762" y="148" class="small">items + audience, for own prompts</text>
+
+  <rect x="750" y="190" width="210" height="96" rx="8" class="box tier"/>
+  <text x="762" y="212" class="h">core/renderer.py</text>
+  <text x="762" y="232" class="s">same section-3 items +</text>
+  <text x="762" y="248" class="s">spec/scenarios/*.json</text>
+  <text x="762" y="268" class="small">deterministic, UTF-8, LF</text>
+
+  <rect x="1000" y="60" width="220" height="226" rx="8" class="box out"/>
+  <text x="1012" y="82" class="h">Optional: --emit-instances</text>
+  <text x="1012" y="104" class="s">patient.txt: # 1 to # 5,</text>
+  <text x="1012" y="120" class="s">3.1-3.3 shared, 3.4-3.7 private</text>
+  <text x="1012" y="136" class="small">3.6 own view = 7_self_perception</text>
+  <text x="1012" y="152" class="small">3.7 communic. = 6_communication</text>
+  <text x="1012" y="176" class="s">therapist.txt: 3.1-3.3 only,</text>
+  <text x="1012" y="192" class="s">ends with one [Opening utterance]</text>
+  <text x="1012" y="216" class="s">manifest.json: SHA-256 of both</text>
+  <text x="1012" y="240" class="h">patient_simulator</text>
+  <text x="1012" y="258" class="s">run_dialogue.py --instances-dir</text>
+  <text x="1012" y="274" class="small">native load_instances() hash check</text>
+
+  <!-- self-review loop -->
+  <rect x="290" y="490" width="930" height="290" rx="8" class="box llm"/>
+  <text x="304" y="514" class="h">core/llm_reviewer.py: Tier 2 values not yet in the dictionary</text>
+  <text x="304" y="534" class="s">Dictionary hit: 0 API calls. --llm-mode off: an unknown value stops the run (strict offline check). --llm-mode auto: closed loop, no human gate.</text>
+
+  <rect x="304" y="556" width="200" height="92" rx="6" class="box"/>
+  <text x="316" y="578" class="h">Pass 1 Drafter</text>
+  <text x="316" y="596" class="s">OpenRouter json_schema strict,</text>
+  <text x="316" y="612" class="s">require_parameters; field path,</text>
+  <text x="316" y="628" class="s">value, kind/note, style examples</text>
+
+  <rect x="544" y="556" width="200" height="92" rx="6" class="box"/>
+  <text x="556" y="578" class="h">Gate A local linter</text>
+  <text x="556" y="596" class="s">1 line, 12-320 chars, no quotes,</text>
+  <text x="556" y="612" class="s">no he/she/Mr/Mdm, no always,</text>
+  <text x="556" y="628" class="s">no [..] *..* Patient:, no severe</text>
+  <text x="556" y="642" class="small">for normal values; dysarthria check</text>
+
+  <rect x="784" y="556" width="200" height="92" rx="6" class="box"/>
+  <text x="796" y="578" class="h">Pass 2 Verifier</text>
+  <text x="796" y="596" class="s">independent model, temperature 0,</text>
+  <text x="796" y="612" class="s">5 criteria; returns verdict,</text>
+  <text x="796" y="628" class="s">issues, revised_phrase</text>
+
+  <rect x="1024" y="556" width="182" height="92" rx="6" class="box out"/>
+  <text x="1036" y="578" class="h">Atomic write-back</text>
+  <text x="1036" y="596" class="s">os.replace into</text>
+  <text x="1036" y="612" class="s">clinical_sp_dictionary.json</text>
+  <text x="1036" y="628" class="s">status auto_verified + trace</text>
+
+  <rect x="544" y="686" width="440" height="70" rx="6" class="box"/>
+  <text x="556" y="708" class="h">Repair loop (max_repair_rounds = 2)</text>
+  <text x="556" y="726" class="s">Gate A issues or a Verifier "revise" go back as feedback; the Verifier's revision</text>
+  <text x="556" y="742" class="s">is re-linted and re-verified. Still failing: neutral fallback, flagged, not cached.</text>
+
+  <!-- arrows -->
+  <path d="M250,115 L290,115" class="line"/>
+  <path d="M250,227 L290,227" class="line"/>
+  <path d="M250,321 C270,321 270,600 304,600" class="dash"/>
+  <path d="M710,108 L750,108" class="line"/>
+  <path d="M855,156 L855,190" class="line"/>
+  <path d="M960,238 L1000,238" class="line"/>
+  <path d="M500,438 L500,556" class="dash"/>
+  <path d="M504,602 L544,602" class="dash"/>
+  <path d="M744,602 L784,602" class="dash"/>
+  <path d="M984,602 L1024,602" class="dash"/>
+  <path d="M1115,556 C1115,470 760,470 700,420" class="dash"/>
+  <path d="M884,648 L884,686" class="dash"/>
+  <path d="M640,686 L640,648" class="dash"/>
+  <text x="900" y="470" class="small">written entry: later cases hit the dictionary, 0 API calls</text>
+<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTo4NGM4YWE5MS01YmMwLTQwNWQtYTgyYS02YmNlODEzZWNjZDQAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaBlPaZHDwxYKEgC43lW+MQAAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDpiMWU2MmEwMy01YTNhLTQwMDItYTNjMi1hYzIwNGQ1NTgyYTJscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNo+qgr67GqLy+dLRBiqgDudQAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFgg93UVyR0X+Pgy4CYAXBuLm1oqlLPptKM2BTQhBglsIFWkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaMTnG3dDv0zw/E/TuilVI7cAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIIUd974waz/hrMhsX06YMW7lggJiGaWxz0jIeaQeN65UZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GSReZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjg0YzhhYTkxLTViYzAtNDA1ZC1hODJhLTZiY2U4MTNlY2NkNC9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjdiYjI1ZTEwLWI2NDQtNDFiYy05NDlmLWYzMWFhZGFmMGU4Y3JjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCD3dRXJHRf4+DLgJgBcG4ubWiqUs+m0ozYFNCEGCWwgVaJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggu8cm//mTIvoezbgXypaRwzGCfwZYDcdKycFQ+vfc1KOiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggceQO0DzzYAu8jKLQytBYXaW0YrWUULSPyt23VD02Tc10Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQHkW+rYlYFMCmrZVv2qYr5rmEmwWnpf9M1MzMBKq7GlB1fKH0jiDS/0e2hNYHPHVDGFN8MDP0LzJmOFps/hzvYA=</c2pa:manifest></metadata></svg>

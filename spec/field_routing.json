@@ -1,0 +1,410 @@
+{
+  "routing_version": "0.1.0",
+  "input_contract": "synthetic_profile_generator 2.0.0 single-profile JSON (output/profile/*.json)",
+  "tiers": {
+    "0A": "Demographic and risk-factor literal: JSON keeps original value and native type; TXT uses light concatenation.",
+    "0B": "Internal control or dual-unit field: JSON keeps original value; TXT de-duplicates (time) or hides (sampler controls).",
+    "0C": "Personal / free-text slot: JSON keeps original string; TXT renders the line only when non-empty.",
+    "1": "Deterministic clinical scale template (no LLM): JSON value becomes the template phrase; the score remains in the phrase.",
+    "2": "Dictionary lookup in spec/clinical_sp_dictionary.json; unknown values go through the Drafter -> Gate A -> Verifier loop when --llm-mode auto."
+  },
+  "metadata_passthrough": [
+    "id",
+    "stratum",
+    "persona_instantiation"
+  ],
+  "sections": {
+    "1_basic_info": {
+      "render": "3.1",
+      "title": "Basic information",
+      "audience": "shared"
+    },
+    "2_stroke_severity_course": {
+      "render": "3.2",
+      "title": "Stroke and course",
+      "audience": "shared"
+    },
+    "3_cognition": {
+      "render": "3.3",
+      "title": "Cognitive profile",
+      "audience": "shared"
+    },
+    "4_daily_life_func": {
+      "render": "3.4",
+      "title": "Impact on daily life",
+      "audience": "patient_only"
+    },
+    "5_emotion_associated": {
+      "render": "3.5",
+      "title": "Associated problems",
+      "audience": "patient_only"
+    },
+    "7_self_perception": {
+      "render": "3.6",
+      "title": "The patient's own view",
+      "audience": "patient_only"
+    },
+    "6_communication": {
+      "render": "3.7",
+      "title": "Communication",
+      "audience": "patient_only"
+    }
+  },
+  "fields": {
+    "1_basic_info.age": {
+      "tier": "0A",
+      "label": "Age",
+      "render": "3.1",
+      "json_type": "int"
+    },
+    "1_basic_info.sex": {
+      "tier": "0A",
+      "label": "Sex",
+      "render": "3.1",
+      "json_type": "str"
+    },
+    "1_basic_info.ethnicity": {
+      "tier": "0A",
+      "label": "Ethnicity",
+      "render": "3.1",
+      "json_type": "str"
+    },
+    "1_basic_info.education_years": {
+      "tier": "0A",
+      "label": "Education",
+      "render": "3.1",
+      "json_type": "int"
+    },
+    "1_basic_info.language": {
+      "tier": "0A",
+      "label": "Language",
+      "render": "3.1",
+      "json_type": "str"
+    },
+    "1_basic_info.married": {
+      "tier": "0A",
+      "label": "Married",
+      "render": "3.1",
+      "json_type": "bool"
+    },
+    "1_basic_info.living_with_helper": {
+      "tier": "0A",
+      "label": "Lives with a domestic helper",
+      "render": "3.1",
+      "json_type": "bool"
+    },
+    "1_basic_info.living_with_family": {
+      "tier": "0A",
+      "label": "Lives with family",
+      "render": "3.1",
+      "json_type": "bool"
+    },
+    "1_basic_info.caregiver_role": {
+      "tier": "2",
+      "label": "Main caregiver",
+      "render": "3.1"
+    },
+    "1_basic_info.hypertension": {
+      "tier": "0A",
+      "label": "Hypertension",
+      "render": "3.2",
+      "json_type": "bool"
+    },
+    "1_basic_info.hyperlipidaemia": {
+      "tier": "0A",
+      "label": "Hyperlipidaemia",
+      "render": "3.2",
+      "json_type": "bool"
+    },
+    "1_basic_info.diabetes": {
+      "tier": "0A",
+      "label": "Diabetes",
+      "render": "3.2",
+      "json_type": "bool"
+    },
+    "1_basic_info.pre_stroke_work_and_roles": {
+      "tier": "0C",
+      "label": "Work and roles before the stroke",
+      "render": "3.1",
+      "json_type": "str"
+    },
+    "2_stroke_severity_course.phase": {
+      "tier": "2",
+      "label": "Recovery phase",
+      "render": "3.2"
+    },
+    "2_stroke_severity_course.chronic_subphase": {
+      "tier": "0B",
+      "label": "Chronic subphase (sampler control)",
+      "render": "hidden",
+      "json_type": "str"
+    },
+    "2_stroke_severity_course.time_since_stroke_months": {
+      "tier": "0B",
+      "label": "Time since stroke (months)",
+      "render": "3.2",
+      "json_type": "int",
+      "note": "rendered only when < 12 months"
+    },
+    "2_stroke_severity_course.time_since_stroke_years": {
+      "tier": "0B",
+      "label": "Time since stroke (years)",
+      "render": "3.2",
+      "json_type": "float",
+      "note": "rendered only when >= 12 months"
+    },
+    "2_stroke_severity_course.subtype": {
+      "tier": "2",
+      "label": "Stroke type",
+      "render": "3.2"
+    },
+    "2_stroke_severity_course.recurrence": {
+      "tier": "2",
+      "label": "Stroke history",
+      "render": "3.2"
+    },
+    "2_stroke_severity_course.nihss_severity": {
+      "tier": "2",
+      "label": "Stroke severity at onset",
+      "render": "3.2"
+    },
+    "2_stroke_severity_course.nihss_score": {
+      "tier": "1",
+      "label": "NIHSS score at onset",
+      "render": "3.2",
+      "template": "nihss_at_onset"
+    },
+    "2_stroke_severity_course.hemisphere_archetype": {
+      "tier": "2",
+      "label": "Lesion pattern",
+      "render": "3.2"
+    },
+    "2_stroke_severity_course.strategic_location": {
+      "tier": "2",
+      "label": "Key lesion site",
+      "render": "3.2",
+      "sentinel": "none"
+    },
+    "2_stroke_severity_course.mrs_current": {
+      "tier": "1",
+      "label": "Current everyday function",
+      "render": "3.2",
+      "template": "mrs_current"
+    },
+    "2_stroke_severity_course.residual_physical_signs": {
+      "tier": "2",
+      "label": "Remaining physical signs",
+      "render": "3.2",
+      "json_type": "list"
+    },
+    "2_stroke_severity_course.residual_physical_problems": {
+      "tier": "0C",
+      "label": "Remaining physical problems in more detail",
+      "render": "3.2",
+      "json_type": "str"
+    },
+    "3_cognition.overall_vci": {
+      "tier": "2",
+      "label": "Overall level",
+      "render": "3.3"
+    },
+    "3_cognition.major_vci_pathway": {
+      "tier": "0B",
+      "label": "Major VCI pathway (sampler control)",
+      "render": "hidden",
+      "json_type": "list"
+    },
+    "3_cognition.domains.executive": {
+      "tier": "2",
+      "label": "Executive function",
+      "render": "3.3"
+    },
+    "3_cognition.domains.attention": {
+      "tier": "2",
+      "label": "Attention and processing speed",
+      "render": "3.3"
+    },
+    "3_cognition.domains.memory": {
+      "tier": "2",
+      "label": "Memory",
+      "render": "3.3"
+    },
+    "3_cognition.domains.verbal_language": {
+      "tier": "2",
+      "label": "Language",
+      "render": "3.3"
+    },
+    "3_cognition.domains.visuospatial": {
+      "tier": "2",
+      "label": "Visuospatial skills",
+      "render": "3.3"
+    },
+    "3_cognition.moca_total": {
+      "tier": "1",
+      "label": "Cognitive screening test",
+      "render": "3.3",
+      "template": "moca_screening"
+    },
+    "3_cognition.trajectory": {
+      "tier": "2",
+      "label": "Course",
+      "render": "3.3"
+    },
+    "4_daily_life_func.need_assistance_level": {
+      "tier": "2",
+      "label": "Self-care and physical help",
+      "render": "3.4"
+    },
+    "4_daily_life_func.cognitive_iadls.money": {
+      "tier": "2",
+      "label": "Money",
+      "render": "3.4"
+    },
+    "4_daily_life_func.cognitive_iadls.medication": {
+      "tier": "2",
+      "label": "Medicines",
+      "render": "3.4"
+    },
+    "4_daily_life_func.cognitive_iadls.appointments": {
+      "tier": "2",
+      "label": "Appointments",
+      "render": "3.4"
+    },
+    "4_daily_life_func.cognitive_iadls.shopping": {
+      "tier": "2",
+      "label": "Shopping",
+      "render": "3.4"
+    },
+    "4_daily_life_func.rtw_readiness": {
+      "tier": "2",
+      "label": "Work",
+      "render": "3.4"
+    },
+    "4_daily_life_func.mobility_and_social_change": {
+      "tier": "0C",
+      "label": "Getting around and social life",
+      "render": "3.4",
+      "json_type": "str"
+    },
+    "4_daily_life_func.who_helps_and_how": {
+      "tier": "0C",
+      "label": "Who helps and how",
+      "render": "3.4",
+      "json_type": "str"
+    },
+    "5_emotion_associated.depression": {
+      "tier": "2",
+      "label": "Mood",
+      "render": "3.5"
+    },
+    "5_emotion_associated.anxiety": {
+      "tier": "2",
+      "label": "Anxiety",
+      "render": "3.5"
+    },
+    "5_emotion_associated.fatigue": {
+      "tier": "2",
+      "label": "Fatigue",
+      "render": "3.5"
+    },
+    "5_emotion_associated.sleep_disturbance": {
+      "tier": "2",
+      "label": "Sleep",
+      "render": "3.5"
+    },
+    "5_emotion_associated.personality_or_behaviour_change": {
+      "tier": "0C",
+      "label": "Personality or behaviour change",
+      "render": "3.5",
+      "json_type": "str"
+    },
+    "6_communication.aphasia": {
+      "tier": "2",
+      "label": "Aphasia",
+      "render": "3.7"
+    },
+    "6_communication.word_finding_or_repair": {
+      "tier": "2",
+      "label": "Word-finding and self-repair",
+      "render": "3.7"
+    },
+    "6_communication.follow_up": {
+      "tier": "2",
+      "label": "Following the conversation",
+      "render": "3.7"
+    },
+    "6_communication.topic_maintenance": {
+      "tier": "2",
+      "label": "Staying on topic",
+      "render": "3.7"
+    },
+    "6_communication.conversational_stamina": {
+      "tier": "2",
+      "label": "Stamina",
+      "render": "3.7"
+    },
+    "6_communication.turn_length": {
+      "tier": "2",
+      "label": "Turn length",
+      "render": "3.7"
+    },
+    "7_self_perception.awareness": {
+      "tier": "2",
+      "label": "Awareness of difficulties",
+      "render": "3.6"
+    },
+    "7_self_perception.salient_bottleneck_hints": {
+      "tier": "0B",
+      "label": "Salient bottleneck hints (sampler control)",
+      "render": "hidden",
+      "json_type": "list"
+    },
+    "7_self_perception.own_words_main_complaint": {
+      "tier": "0C",
+      "label": "Main complaint in own words",
+      "render": "3.6",
+      "json_type": "str"
+    },
+    "7_self_perception.biggest_worry": {
+      "tier": "0C",
+      "label": "Biggest worry",
+      "render": "3.6",
+      "json_type": "str"
+    },
+    "7_self_perception.rehab_goal": {
+      "tier": "0C",
+      "label": "Rehabilitation goal",
+      "render": "3.6",
+      "json_type": "str"
+    },
+    "7_self_perception.strategies_in_use": {
+      "tier": "0C",
+      "label": "Strategies already in use",
+      "render": "3.6",
+      "json_type": "str"
+    }
+  },
+  "forward_compatible_fields": {
+    "1_basic_info.name": {
+      "tier": "0C",
+      "label": "Name",
+      "render": "3.1",
+      "json_type": "str",
+      "role": "personal_name"
+    },
+    "1_basic_info.preferred_name": {
+      "tier": "0C",
+      "label": "Preferred form of address",
+      "render": "3.1",
+      "json_type": "str",
+      "role": "preferred_name"
+    }
+  },
+  "unknown_field_defaults": {
+    "scalar_number_bool_null": "auto_passthrough",
+    "natural_language_string": "auto_passthrough",
+    "enum_code_string_or_list": "tier2_auto",
+    "enum_code_regex": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+    "render": "appended to the end of the 3.x subsection of the field's top-level block, labelled from the key name"
+  }
+}

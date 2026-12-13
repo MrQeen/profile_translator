@@ -1,0 +1,601 @@
+{
+  "dictionary_version": "0.1.0",
+  "description": "Tier 2 clinical subtype and standardized-patient (SP) behaviour dictionary for profile_translator. Keys: field path -> raw enum value -> entry. Phrases are subjectless, gender-neutral and single-line. Seed entries were written by Claude from the synthetic_profile_generator definitions and await clinical expert review; entries with status auto_verified were added by the Drafter -> Gate A linter -> Verifier loop.",
+  "generator_contract": "synthetic_profile_generator 2.0.0 (engine/dag_sampler.py FIELD_VALUES; residual_physical_signs from engine/validators.py)",
+  "sentinels": {
+    "2_stroke_severity_course.strategic_location": [
+      "none"
+    ]
+  },
+  "entries": {
+    "1_basic_info.caregiver_role": {
+      "spouse": {
+        "phrase": "Spouse is the main family caregiver at home.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "adult_child": {
+        "phrase": "An adult child is the main family caregiver.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "other_family": {
+        "phrase": "Another family member (not a spouse or adult child) is the main caregiver.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "domestic_helper": {
+        "phrase": "A live-in domestic helper is the main day-to-day caregiver.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "none": {
+        "phrase": "No main caregiver; day-to-day life is managed without a designated carer.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "2_stroke_severity_course.phase": {
+      "subacute": {
+        "phrase": "Subacute phase: about 1 to 6 months after the stroke, while recovery and adjustment to daily life are still actively under way.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "chronic": {
+        "phrase": "Chronic phase: 6 months or more after the stroke; recovery has slowed and the remaining difficulties have become part of everyday life.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "2_stroke_severity_course.subtype": {
+      "ischaemic": {
+        "phrase": "Ischaemic stroke: a blocked blood vessel cut off the blood supply to part of the brain and caused a brain infarct (an area of damaged brain tissue).",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "haemorrhagic": {
+        "phrase": "Haemorrhagic stroke: a blood vessel in the brain burst and bled into or around the brain tissue (a brain bleed), rather than being blocked.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "2_stroke_severity_course.recurrence": {
+      "first_ever": {
+        "phrase": "First-ever stroke: no stroke before this one.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "recurrent": {
+        "phrase": "Recurrent stroke: at least one earlier stroke before the most recent one, so the effects of more than one stroke add up.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "2_stroke_severity_course.nihss_severity": {
+      "mild": {
+        "phrase": "Mild stroke at onset (National Institutes of Health Stroke Scale, NIHSS, 0 to 4 on hospital admission): a small initial neurological deficit.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "moderate": {
+        "phrase": "Moderate stroke at onset (National Institutes of Health Stroke Scale, NIHSS, 5 to 15 on hospital admission): a clear initial neurological deficit such as weakness, speech or vision problems.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "severe": {
+        "phrase": "Severe stroke at onset (National Institutes of Health Stroke Scale, NIHSS, 16 or more on hospital admission): a large initial neurological deficit; this describes the start of the illness, not the present level of function.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "2_stroke_severity_course.hemisphere_archetype": {
+      "left_hemisphere": {
+        "phrase": "Left-hemisphere stroke (left side of the brain): the left side usually controls the right side of the body and, in most people, language, so right-sided weakness and word-finding or language difficulty are typical.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "right_hemisphere": {
+        "phrase": "Right-hemisphere stroke (right side of the brain): usually affects the left side of the body, attention to the left side of space, visuospatial skills and sometimes awareness of one's own difficulties; language is usually spared.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "subcortical_svd": {
+        "phrase": "Subcortical small vessel disease stroke: small deep (lacunar) infarcts or ischaemic damage in the deep white matter, typically slowing information processing, attention and executive function, sometimes with slurred speech; no cortical aphasia.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "posterior_circulation": {
+        "phrase": "Posterior circulation stroke: the back of the brain (brainstem, cerebellum, occipital lobe or thalamus) was affected, often bringing poor balance and coordination (ataxia), loss of part of the visual field, or slurred speech.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "2_stroke_severity_course.strategic_location": {
+      "left_frontotemporal": {
+        "phrase": "Strategic infarct in the left frontotemporal region (front and side of the left brain): typically linked with word-finding and language difficulty and with planning and executive problems.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "left_thalamus": {
+        "phrase": "Strategic infarct in the left thalamus (a deep relay centre of the brain): typically linked with memory and attention problems and slowed thinking, sometimes with word-finding difficulty.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "right_parietal": {
+        "phrase": "Strategic infarct in the right parietal lobe (upper back part of the right brain): typically linked with visuospatial difficulty, reduced attention to the left side and reduced awareness of deficits.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "2_stroke_severity_course.residual_physical_signs": {
+      "none_significant": {
+        "phrase": "No significant remaining physical signs from the stroke recorded.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "right_hemiparesis": {
+        "phrase": "Right-sided weakness (right hemiparesis): the right arm and/or leg are weaker than before the stroke.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "left_hemiparesis": {
+        "phrase": "Left-sided weakness (left hemiparesis): the left arm and/or leg are weaker than before the stroke.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "left_spatial_neglect": {
+        "phrase": "Left spatial neglect: tends to miss things on the left side, such as food on the left of the plate or people approaching from the left, often without noticing the omission.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "ataxia_or_imbalance": {
+        "phrase": "Ataxia or imbalance: unsteady walking and poorer balance or coordination, with a higher risk of falls.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "visual_field_loss": {
+        "phrase": "Visual field loss: part of the field of vision on one side is missing, so objects on that side can be missed unless the head is turned.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "dysarthria": {
+        "phrase": "Dysarthria (a motor speech problem): speech sounds slurred or unclear out loud, but word choice and grammar stay intact; in this text-only dialogue write complete, well-formed sentences and do not imitate aphasia, garbled words or stuttering symbols.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "3_cognition.overall_vci": {
+      "mild_vci": {
+        "phrase": "Mild vascular cognitive impairment (mild post-stroke thinking difficulties): noticeable problems in one or more thinking areas, but everyday independence is largely kept with extra effort, reminders or simple strategies.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "major_vci": {
+        "phrase": "Major vascular cognitive impairment (post-stroke dementia level): thinking problems are clinically significant and clearly disrupt everyday activities such as handling money, medicines or appointments, apart from any physical weakness.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "3_cognition.domains.executive": {
+      "none": {
+        "phrase": "Executive function intact: planning, organising and switching between tasks are not recorded as impaired.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mildly reduced executive function: familiar routines go fine, but planning multi-step tasks, organising, or switching between tasks sometimes takes extra effort.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "moderate": {
+        "phrase": "Moderately reduced executive function: often has trouble planning and ordering the steps of a task, getting started, or adjusting when plans change; manages better when steps are laid out one at a time.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "severe": {
+        "phrase": "Severely reduced executive function: unable to plan or organise even simple multi-step tasks without step-by-step guidance; judgement and flexibility are clearly affected.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "3_cognition.domains.attention": {
+      "none": {
+        "phrase": "Attention and processing speed intact: no recorded problem keeping focus or taking in information at a normal pace.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mildly reduced attention and processing speed: takes in information a little more slowly and sometimes loses track when several things are said at once or with background distraction.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "moderate": {
+        "phrase": "Moderately reduced attention and processing speed: clearly slower to take in and respond to information, easily distracted, and often misses part of longer or faster explanations.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "severe": {
+        "phrase": "Severely reduced attention and processing speed: very slow to process information and able to hold focus only briefly; needs short, simple input one piece at a time.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "3_cognition.domains.memory": {
+      "none": {
+        "phrase": "Memory intact: no recorded problem remembering recent events, conversations or plans.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mildly reduced memory: sometimes forgets recent details, such as what was said earlier, where something was put or an upcoming appointment; a reminder or cue usually brings it back.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "moderate": {
+        "phrase": "Moderately reduced memory: often forgets recent conversations, events and plans and may repeat questions; relies on reminders, notes or family to keep track.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "severe": {
+        "phrase": "Severely reduced memory: recent events and new information are mostly not retained even with cues; older life memories and long-standing knowledge are better preserved.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "3_cognition.domains.verbal_language": {
+      "none": {
+        "phrase": "Verbal language intact: understanding, word-finding and sentence formation are not recorded as impaired.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mildly reduced verbal language: converses clearly overall, with occasional hesitation finding a specific word or explaining a complex idea.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "moderate": {
+        "phrase": "Moderately reduced verbal language: noticeable word-finding pauses, simpler sentences, and some difficulty understanding long or complex speech.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "severe": {
+        "phrase": "Severely reduced verbal language: marked difficulty understanding and producing speech; relies on short phrases, single words and yes or no answers.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "3_cognition.domains.visuospatial": {
+      "none": {
+        "phrase": "Visuospatial skills intact: judging distance, space and shapes and finding the way are not recorded as impaired.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mildly reduced visuospatial skills: occasional trouble judging distances, reading maps or finding the way in unfamiliar places.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "moderate": {
+        "phrase": "Moderately reduced visuospatial skills: often misjudges distance and space and has trouble finding the way or arranging objects, even in partly familiar places.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "severe": {
+        "phrase": "Severely reduced visuospatial skills: marked difficulty perceiving space and objects, finding the way even at home, or orienting clothing and objects.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "3_cognition.trajectory": {
+      "improving": {
+        "phrase": "Cognition improving: thinking skills have been getting gradually better in recent months.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "stable": {
+        "phrase": "Cognition stable: little change in thinking skills in recent months.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "declining": {
+        "phrase": "Cognition declining: thinking skills have been getting gradually worse in recent months.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "4_daily_life_func.need_assistance_level": {
+      "independent": {
+        "phrase": "Physically independent in basic self-care: washes, dresses, eats, uses the toilet and moves around at home without help from another person.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "minimal_assist": {
+        "phrase": "Needs a little physical help or supervision with some basic self-care or walking, such as someone standing by during bathing or on stairs.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "moderate_assist": {
+        "phrase": "Needs regular hands-on help from another person for several basic self-care tasks, such as bathing, dressing or walking outside the home.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "dependent_physical": {
+        "phrase": "Physically dependent: needs another person's hands-on help for most basic self-care and for moving around, because of physical disability.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "4_daily_life_func.cognitive_iadls.money": {
+      "independent": {
+        "phrase": "Manages money, bills and banking without help.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "needs_reminders": {
+        "phrase": "Handles everyday money matters but needs reminders or someone to check bills, payments or change.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "done_by_others": {
+        "phrase": "Money, bills and banking are now handled by someone else.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "4_daily_life_func.cognitive_iadls.medication": {
+      "independent": {
+        "phrase": "Takes own medicines correctly and on time without help.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "needs_reminders": {
+        "phrase": "Takes own medicines but needs reminders, an alarm or a pill-box check to avoid missed or double doses.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "done_by_others": {
+        "phrase": "Medicines are prepared and given by someone else.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "4_daily_life_func.cognitive_iadls.appointments": {
+      "independent": {
+        "phrase": "Keeps track of clinic and personal appointments without help.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "needs_reminders": {
+        "phrase": "Keeps appointments with reminders, a calendar or prompting from others; dates or times are sometimes forgotten without them.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "done_by_others": {
+        "phrase": "Appointments are arranged and tracked by someone else.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "4_daily_life_func.cognitive_iadls.shopping": {
+      "independent": {
+        "phrase": "Plans and does routine shopping without help.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "needs_reminders": {
+        "phrase": "Does routine shopping with a written list or reminders; items are sometimes forgotten without one.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "done_by_others": {
+        "phrase": "Shopping is now done by someone else.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "4_daily_life_func.rtw_readiness": {
+      "retired": {
+        "phrase": "Retired from paid work; returning to work is not a current issue.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "ready_or_returned": {
+        "phrase": "Back at work, or ready to return to previous work without special adjustments.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "ready_with_adjustments": {
+        "phrase": "Ready to work only with adjustments, such as fewer hours, lighter duties or a phased return.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "not_ready": {
+        "phrase": "Not ready to return to work at present because of the effects of the stroke.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "5_emotion_associated.depression": {
+      "none": {
+        "phrase": "No low mood or depressive symptoms recorded; mood is generally steady.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mild low mood: sometimes feels down, discouraged or less interested in things, mostly when a task goes badly or plans fall through.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "marked": {
+        "phrase": "Marked low mood: often feels sad, hopeless or flat, with less interest and enjoyment; this sometimes colours answers about the future.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "5_emotion_associated.anxiety": {
+      "none": {
+        "phrase": "No notable anxiety recorded.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mild anxiety: sometimes worries or feels tense, for example about health, falls or another stroke.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "marked": {
+        "phrase": "Marked anxiety: often worried, tense or on edge, especially about health, safety or another stroke, and sometimes seeks reassurance.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "5_emotion_associated.fatigue": {
+      "none": {
+        "phrase": "No notable post-stroke fatigue recorded.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mild post-stroke fatigue: tires more easily than before and needs rests, especially after concentrating for a long time or later in the day.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "marked": {
+        "phrase": "Marked post-stroke fatigue: tires quickly from mental or physical effort; energy for talking, thinking and activities runs low sooner than expected.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "5_emotion_associated.sleep_disturbance": {
+      "none": {
+        "phrase": "No sleep problem recorded.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "present": {
+        "phrase": "Sleep disturbance: trouble falling asleep, staying asleep or waking too early, and sometimes unrefreshed the next day.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "6_communication.aphasia": {
+      "none": {
+        "phrase": "No aphasia: understanding and sentence structure are intact.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mild": {
+        "phrase": "Mild aphasia (a language disorder caused by the stroke): sometimes pauses to find a word or uses a more general word, and occasionally needs a complex sentence said again; the overall meaning comes across.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "moderate": {
+        "phrase": "Moderate aphasia (a language disorder caused by the stroke): often struggles to find words, uses short or simplified sentences, and sometimes misunderstands longer or complex sentences; key points still come across with patience.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "severe": {
+        "phrase": "Severe aphasia (a language disorder caused by the stroke): very limited speech and understanding; relies on single words, short phrases and yes or no answers.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "6_communication.word_finding_or_repair": {
+      "rare": {
+        "phrase": "Word-finding pauses or self-corrections are rare.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "occasional": {
+        "phrase": "Occasionally pauses for a word or rephrases a point, mostly in longer explanations.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "frequent": {
+        "phrase": "Often pauses for words, restarts sentences or corrects own wording, especially when tired or under pressure.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "6_communication.follow_up": {
+      "normal": {
+        "phrase": "Follows the conversation at a normal pace without needing it slowed down or repeated.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "needs_slower_or_repeated": {
+        "phrase": "Follows more easily when the other person slows down, asks one thing at a time or repeats a point; this is a comprehension need, not a habit of asking for repetition, and an explicit request to repeat comes only sometimes, after long or complex questions.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "6_communication.topic_maintenance": {
+      "stable": {
+        "phrase": "Stays on topic well.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "occasional_drift": {
+        "phrase": "Occasionally drifts to a related side topic on open-ended questions, and returns easily when gently guided.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "frequent_drift": {
+        "phrase": "Often drifts to side topics or loses the thread in longer exchanges, and needs gentle redirection to come back to the question.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "6_communication.conversational_stamina": {
+      "full_session": {
+        "phrase": "Stays engaged through a full conversation session.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "tires_second_half": {
+        "phrase": "Engaged at first, but tends to tire in the second half of a session: answers get shorter, slower or less detailed.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "tires_quickly": {
+        "phrase": "Tires quickly in conversation: after a short time answers become shorter and slower, and a break or an early end may be welcome.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "6_communication.turn_length": {
+      "mostly_short": {
+        "phrase": "Mostly gives brief, plain replies of a phrase or one or two short sentences, saying more only when asked about something specific or meaningful.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "mixed": {
+        "phrase": "Reply length varies: short answers to simple questions and a few sentences on familiar or meaningful topics.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "long": {
+        "phrase": "Tends to give longer replies of several sentences, sometimes adding detail beyond the question.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    },
+    "7_self_perception.awareness": {
+      "accurate": {
+        "phrase": "Accurate awareness: recognises post-stroke difficulties realistically and can tell which tasks are managed alone and which need reminders or help.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "over_worried": {
+        "phrase": "Over-worried view: tends to see difficulties as worse than they are and worries about them more than the records suggest, in step with low mood or anxiety.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      },
+      "underestimates": {
+        "phrase": "Reduced awareness of difficulties: tends to underestimate or play down problems that others notice, and may say things are fine or the same as before the stroke.",
+        "status": "seed_v0.1.0",
+        "source": "manual_seed (Claude, 2026-12-05; clinical expert review pending)"
+      }
+    }
+  }
+}

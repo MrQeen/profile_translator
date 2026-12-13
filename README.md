@@ -1,0 +1,183 @@
+# profile_translator v0.1.0
+
+把 `synthetic_profile_generator/output/profile/` 下的单病例合成 PSCI profile JSON，转换为保留临床字段结构的译文 JSON 和提示词第 3 节（Patient profile）的结构化 JSON，让不同尺寸的 LLM（gpt-4o、DeepSeek-R1、Qwen3-8B/9B 等）都能读懂临床与功能边界并扮演标准化患者（SP）。
+
+**默认病例输出**包括译文 JSON 和提示词第 3 节的 JSON。完整 `patient.txt` / `therapist.txt` / `manifest.json` 保留为可选开关 `--emit-instances`，可被 `patient_simulator` 直接装载。
+
+- 上游契约：`synthetic_profile_generator` 2.0.0（`engine/dag_sampler.py::FIELD_VALUES`，`engine/validators.py` 的体征常量，`evidence_bank.yaml` 2.0.0）。
+- 下游契约：`patient_simulator/core/instances.py::load_instances`（manifest 版本字符串、`id` / `category` / `mode` / `max_rounds`、两个 SHA-256、`therapist.txt` 末尾唯一的 `[Opening utterance]` 单段）。
+- 本模块只读上游与下游，不修改 `synthetic_profile_generator/`、`patient_simulator/`、`AGENTS.md`、`README.md`、`memory.md`。
+- 词典初版短语由 Claude 根据生成器定义撰写，**尚未经临床专家审定**；`status` 为 `seed_v0.1.0`。
+
+架构图：[architecture.svg](architecture.svg)
+
+本仓库包含翻译器源码、配置、词典、场景和测试。运行下文的完整生成与测试流程时，请将仓库目录命名为 `profile_translator`，并将 `synthetic_profile_generator` 和 `patient_simulator` 放在同一工作区。文中的 `Output/` 一键脚本与历史归档路径适用于原工作区。
+
+## 在线生成与断点续跑（2026-12-13）
+
+默认的 12 例在线脚本使用同级的合成档案生成器和本翻译器。OpenRouter 调用可能产生费用。新建批次只执行第一行。恢复既有批次只执行第二行，参数换成需要恢复的目录名。
+
+```powershell
+& ".\Output\profile_demo12_20261212\Run-12.ps1" -Online
+& ".\Output\profile_demo12_20261212\Run-12.ps1" -Online -Resume online_1694748540_20261213_012404_995
+```
+
+启动后，命令行逐例显示当前编号、模型、尝试次数、失败类型和保存状态。长请求每 15 秒提示一次。发生 HTTP 401、402 或 404 时，本批立即停止，修正凭据、额度或模型路由问题后再继续。模型响应结构不合法或文本校验失败时仍有有限次修复机会。
+
+- **恢复范围**。一键脚本先核对已有的配额、种子和病例数。旧版只有原始档案时，从第 1 例开始翻译。新版有断点时复用已保存的个案文本，重新进行本地转换与检查。新的输出与原先的输入、补丁、模型或运行设置不匹配时会拒绝续跑。相同目录同一时刻仅允许一个在线任务。
+- **逐例保存**。`translated/checkpoint.json` 存放已补全的个案字段、校验摘要与调用统计，请保留原文件。可查看不含个案叙述的 `translated/progress.json`，其中 `completed` 是已通过检查的 ID，`case_id` 指示当前病例，`usage` 汇总已经记录的调用。突然断电或强制结束时，尚未保存的在途请求可能需要重新调用。旧版无日志的调用不计入本次费用统计。
+- **整批验收**。通过后读取 `translated/persona_patches.json` 和 `translated/instances`。未通过时，部分补丁只供恢复和复查。脚本可区分失败病例及后续未处理病例。
+- **直接用 Python**。已有断点时，在原 `translate.py` 命令末尾加 `--resume`，保持输入、输出目录和其他选项一致。若用 `tools/generate_and_translate.py`，还需要同一个 `--out-root`、样本数、种子和人群设置。直接运行 `translate.py --resume` 必须已有断点。
+
+## 0. 2026-12-12 更新 · 九项个案文本验收
+
+`translate.py`、Python 的 `run()` 与一键脚本 `tools/generate_and_translate.py` 都在正式导出前检查九个 0C 字段。输入为原始 Stage 1 合成档案，保留七个结构化板块与稳定病例 ID。已转换成英文的 `translated_profiles` 或模拟器 `datasets/patients` 不能当作原始输入。
+
+| 选项 | 行为 |
+|---|---|
+| `--persona-mode check`（默认） | 先按 ID 应用可选的 `--patches`，再检查九项。缺项或冲突时阻止整批正式导出。 |
+| `--persona-mode llm --llm-mode auto` | 仅向配置的 OpenRouter 起草模型请求缺少的项。每个缺项病例合并成一次结构化请求，未通过校验最多再试 `max_repair_rounds` 次。会产生费用。 |
+| `--persona-mode draft --llm-mode off` | 离线查看不完整档案，保留旧的空行省略规则。检查结果仍写入报告，草稿不生成正式补丁。 |
+
+`--llm-mode` 控制术语翻译的联网策略。单独启用 `auto` 不会请求个性化叙述。显式 `off` 禁止模型补全。一键脚本默认离线，指定 `--persona-mode llm` 且省略 `--llm-mode` 时启用 `auto`。原有 `--with-persona` 仍调用上游模板，模板可能产生空白性格项或第一人称主诉，正式流程会列出需要修改的字段。
+
+### 输入与保护
+
+- 九项以 `spec/field_routing.json` 中登记的 0C 字段为准。缺键、null、空字符串和纯空白均算缺项。可选称呼不计入。已有非空值逐字保留，遇到补丁冲突、非字符串、多行、占位值、内部编码、第一人称主诉或部分明显的照护与活动矛盾时报告问题，交由人工处理。
+- 人物请求仅含必要的合成结构化特征和目标字段名，不发送病例编号、姓名、原有个案文本、控制提示或来源记录。补部分字段时，模型看不到已有自由文本，须复核新旧内容的一致性。此处的自动检查不构成临床验证，也不替代后续独立评审。
+- `--patches` 接受 `acl_sp_manual_6_seeds/1.0` 的 `profiles` 列表。每项有 `id` 及 `patch`，使用扁平的完整字段路径。可提供部分键。导出的补丁另带 `basis_sha256`，重读时核对结构化输入，防止不同批次同一 ID 串用。旧补丁缺少此摘要时只能按 ID 核对。
+- LLM 模式下，若补丁只覆盖部分待补病例，默认在调用前停止。请缩小输入范围。仅在确实要补完其余输入时加 `--include-unpatched`。没有提供补丁时，输入中的全部缺项病例均在请求范围内。
+- 新建批次用独立输出目录。已有正式或部分补丁时，程序默认拒绝覆盖。未完成批次可用已有断点恢复。要复用请把之前的补丁作为 `--patches` 输入，另选 `--output`。只处理合成资料。不要把原始 120 人目录当作开发集自动补全。
+
+### 检查结果
+
+`completeness_report.json` 按病例记录缺项、补丁来源、模型补全字段、失败原因和重试。检查实际 Section 3 中每项的文字、出现次数、章节和可见性，拦截未解决的枚举值和编码泄漏。成功时输出 `persona_patches.json`，可直接给模拟器的 `generate_instances.py --patches` 使用。个案文本不进入共享词典。
+
+正式检查不通过时退出码为 2，保留检查报告及费用，不发布本批病例和实例。LLM 批次中已有通过检查的病例时，还会单独输出 `partial_persona_patches.json` 用于重试。输入格式或参数错误可能在生成报告前退出。检查通过只表示技术条件满足，不能替代人工确认。历史架构图仅描述原有翻译模块。
+
+
+## 1. 产物
+
+| 产物 | 路径 | 内容 |
+|---|---|---|
+| 病例译文 | `output/translated_profiles/<case>.translated.json` | 病例编号、分层、七个临床板块，以及可选的生活习惯、具体事件、心态和交往方式。旧输入中的审阅、生成和来源元数据会在转换前移除 |
+| **第 3 节 JSON（默认）** | `output/section3/<case>.section3.json` | 见下 |
+| B 角色实例（可选） | `output/instances/<instance_id>/patient.txt`、`therapist.txt` | `--emit-instances` 时生成，5 节结构 |
+| B 清单（可选） | `output/instances/manifest.json` | `therapist_sha256`、`patient_sha256` 等 |
+
+第 3 节 JSON 的结构：
+
+```json
+{
+  "schema": "section3/1",
+  "profile_id": "SYN-0001",
+  "patient_reference": {"name": null, "preferred_name": null, "has_name": false, "refer_to_as": "the patient"},
+  "intro": {"shared": "Sections 3.1 to 3.3 are ... record ...", "patient_only": "Sections 3.4 to 3.7 ... only to you."},
+  "visibility": {"shared": ["3.1", "3.2", "3.3"], "patient_only": ["3.4", "3.5", "3.6", "3.7"], "rule": "..."},
+  "sections": [
+    {"id": "3.1", "title": "Basic information", "audience": "shared",
+     "items": [{"label": "Identity", "text": "Case SYN-0001 (personal name not assigned)."}]}
+  ]
+}
+```
+
+每个 item 是一条 `- label: text` 条目，只包含显示标签与病例文本。拼成文本时：患者提示词放 `intro.shared` + `intro.patient_only` 与 3.1-3.7；治疗师提示词只放 `intro.shared` 与 `audience == "shared"` 的 3.1-3.3。第 3 节 JSON 与 TXT 用同一套条目生成，测试逐行核对两者一致。所有输出都只由 `translated.json`（TXT 另加 `spec/scenarios/*.json`）确定性生成，UTF-8、LF 换行。
+
+### 角色可见性
+
+| 小节 | 源板块 | patient.txt | therapist.txt |
+|---|---|---|---|
+| 3.1 Basic information | `1_basic_info` | 有 | 有 |
+| 3.2 Stroke and course | `2_stroke_severity_course`（+ 合并症） | 有 | 有 |
+| 3.3 Cognitive profile | `3_cognition` | 有 | 有 |
+| 3.4 Impact on daily life | `4_daily_life_func` | 有 | 无 |
+| 3.5 Associated problems | `5_emotion_associated` | 有 | 无 |
+| 3.6 The patient's own view | **`7_self_perception`** | 有 | 无 |
+| 3.7 Communication | **`6_communication`** | 有 | 无 |
+
+第 3 节导语写明：3.1 至 3.3 是项目/临床团队的评估记录，患者本人未看过，量表分数未逐项向患者解释。
+
+## 2. 四级字段分流（`spec/field_routing.json`，60 个叶节点）
+
+| Tier | 数量 | 字段 | JSON | TXT |
+|---|---|---|---|---|
+| 0A | 11 | age, sex, ethnicity, education_years, language, married, living_with_family, living_with_helper, hypertension, hyperlipidaemia, diabetes | 原值、原生类型 | 3.1 轻量拼接；3.2 `Other health` 只列 `true` 的合并症，全 `false` 写 “No hypertension, hyperlipidaemia or diabetes recorded” |
+| 0B | 5 | chronic_subphase, time_since_stroke_months, time_since_stroke_years, major_vci_pathway, salient_bottleneck_hints | 原值 | 病程 < 12 个月只写 months，>= 12 个月只写 years（四舍五入，不出现 `0.17 years`）；三个抽样控制键不写入提示词 |
+| 0C | 9 | pre_stroke_work_and_roles, residual_physical_problems, mobility_and_social_change, who_helps_and_how, personality_or_behaviour_change, own_words_main_complaint, biggest_worry, rehab_goal, strategies_in_use | 正式导出前按第 0 节补全和检查 | 草稿可省略空行。3.6 四项全空时写一条边界说明 |
+| 1 | 3 | nihss_score, mrs_current, moca_total | 确定性模板短语（短语内含原分值） | NIHSS 明确为急性发病入院时；mRS 0-5 标准定义（小写 m）；MoCA 为入组前筛查记录，患者不知道、不背诵 |
+| 2 | 32 | 其余枚举字段（含 `residual_physical_signs` 数组） | 词典短语（数组逐项、长度不变） | 词典短语；`strategic_location = none` 为哨兵，JSON 保留 `none`，TXT 省略 |
+
+### 前向兼容（上游以后加入 generated personal information）
+
+- `1_basic_info.name` / `preferred_name` 已登记为 0C。存在时，# 1、3.1、# 5 和 `[Opening utterance]` 使用称呼；不存在时用 “the patient”，3.1 写 `Case SYN-XXXX (personal name not assigned)`，并明确禁止把病例编号当人名。
+- 未登记的新字段：`int`、`float`、`bool`、`null` 与含空格的自然语言句子 `auto_passthrough`，渲染到所属板块 3.x 小节末尾（标签取键名）；`snake_case` 枚举码或其数组进入 Tier 2 词典与自复核流水线。
+- 已登记 Tier 2 字段出现新取值，同样进入自复核流水线。
+
+## 3. 词典与自复核闭环
+
+`spec/clinical_sp_dictionary.json`：`entries[字段路径][原值] = {phrase, status, source, ...}`。初版 105 条，覆盖生成器全部 32 个 Tier 2 字段的全部非哨兵取值，每条都通过 Gate A。
+
+每个已命中的枚举值无需 API 调用。未命中的枚举值按以下设置处理。
+
+- `--llm-mode off` 指定严格离线。未知取值会报错，`--allow-unresolved` 可将其改为原值的中性表述。
+- 如果没有指定 `--llm-mode`，沿用配置文件的选择。旧配置值 `on` 等同于 `auto`。命中词典的值仍在本地转换。
+- `--llm-mode auto`：无人工阻塞的闭环
+  1. **Drafter**（`drafter_model`）：输入字段路径、原值、`evidence_bank.yaml` 中该字段的 `kind` 与 `note`、同字段或同板块已有词条作风格参照，输出单行无主语、无性别短语。
+  2. **Gate A**（`core/linter.py`）：单行、12-320 字符、无首尾引号；拦截 `he/she/his/her/him/himself/herself/mr/mrs/mdm/ms`、`always/every turn/in every reply/in every turn/constantly/must always/never speaks`、`[...]`、`*...*`、`Patient:`/`Therapist:` 前缀、第一二人称；阴性/正常取值不得出现 severe、marked、unable、dependent 等；dysarthria 短语必须写明措辞与语法完好且不得描述失语，aphasia 短语不得描述构音含糊。
+  3. **Verifier**（`verifier_model`，temperature 0）：按 5 项标准审查，返回 `{verdict, issues, revised_phrase}`。
+  4. Gate A 不通过或 Verifier 返回 `revise` 时自动修复，最多 `max_repair_rounds = 2` 轮；Verifier 的修订稿会再过 Gate A 与 Verifier。
+  5. 通过后以临时文件和 `os.replace` 原子写回词典（`status: auto_verified`，附复核轨迹）。失败时不写入词典，草稿可保留中性占位表述，正式导出会拦截。
+
+MiniMax M4 使用 `json_object`，把字段约束放入消息中，由 Python 检查实际结构和字段内容。Qwen4-Max 保留严格 `json_schema`，两个模型都保留原有的推理强度与 `require_parameters` 选项。个案文本由起草模型生成并在本地校验，术语新词复核才使用复核模型。密钥读取顺序：环境变量 `OPENROUTER_API_KEY`，再 `profile_translator/.env`，再 `patient_simulator/.env`。术语请求只含字段路径、枚举值、证据库定义和风格示例，不含整份 profile、姓名或自由文本；日志与异常不回显密钥或载荷。只用 Python 标准库；PyYAML 可选，未安装时用内置的逐行读取器取 `field`、`kind`、`note`。
+
+**花费统计**保存在批次文件 `usage_summary.json` 中，包含病例数、API 调用次数、已报告费用的调用数、总费用及输入和输出 token 总数。终端最后一行打印 `[profile_translator] Total OpenRouter cost: $... USD | N API call(s), ... tokens`。某次调用没有返回 cost 时不按 0 计，会注明 “subtotal: cost reported for x/y calls”。个案补全和术语复核的调用费用合并计入，包含被拒绝的生成尝试。`tools/generate_and_translate.py` 结束时再打印一行 `TOTAL COST for this batch`，并写入 `run_summary.json`；生成器本地运行，不产生 API 费用。
+
+模型在 `config.json` 的 `openrouter` 中配置（使用时可修改模型名）。
+
+## 4. 场景（仅 `--emit-instances` 用）
+
+`spec/scenarios/check_in_general.json`（日常功能 check-in，10 轮）与 `smart_goal_s5.json`（Session 5 SMART 目标设定，12 轮，参照 `t17_smart_goal_s01`）。占位符：`{patient_ref}`、`{Patient_ref}`、`{patient_possessive}`、`{vocative}`。
+
+## 5. 命令（在工作区根目录运行）
+
+从本地示例中取一个合成病例。第三个命令会调用真实模型，第四个命令使用它输出的补丁离线复用。
+
+```powershell
+$sample = (Get-ChildItem -LiteralPath .\synthetic_profile_generator\output\profile -Filter '*.json' | Sort-Object Name | Select-Object -First 1).FullName
+
+# 先离线检查，九项为空时预期返回 2
+python -B profile_translator/translate.py --input "$sample" --output Output/persona_check --llm-mode off
+
+# 需要查看不完整的原始提示词时
+python -B profile_translator/translate.py --input "$sample" --output Output/persona_draft --llm-mode off --persona-mode draft --emit-instances
+
+# 联网生成一个合成病例的缺项，会产生费用
+python -B profile_translator/translate.py --input "$sample" --output Output/persona_candidate --llm-mode auto --persona-mode llm
+
+# 复核后按相同的原始输入重新生成实例
+python -B profile_translator/translate.py --input "$sample" --output Output/persona_replay --llm-mode off --patches Output/persona_candidate/persona_patches.json --emit-instances
+
+# 一键生成 12 个新的离线测试病例并保留不完整预览
+python -B profile_translator/tools/generate_and_translate.py --n 12 --seed 2026121204 --persona-mode draft --out-root Output/persona_draft_12
+
+# 检查词典是否覆盖生成器全部 Tier 2 取值且通过 Gate A
+python -B profile_translator/translate.py --check-coverage
+
+# 测试
+python -B -m unittest discover -s profile_translator/tests -v
+
+# 模拟器装载与预览（需先用 --emit-instances 生成实例）
+python -B patient_simulator/run_dialogue.py --instances-dir profile_translator/output/instances --list-instances
+python -B patient_simulator/run_dialogue.py --instances-dir profile_translator/output/instances --instance syn_0001 --dry-run
+```
+
+底层 `ProfileTranslator.translate(profile)` 只负责词条与量表转换。调用 `translate.run()` 执行批次验收。API 返回值中的 `ready` 和 `completeness_report.json` 对应。`--check-coverage` 仅校验 Tier 2 词典覆盖率。
+
+目录输入不递归。正式模式要求每个顶层 JSON 文件都是单个原始病例，或直接指定包含 `profiles` 数组的批量文件。多个输入可重复使用 `--input`。
+
+## 6. 已知限制
+
+- 词典 105 条初版与 Tier 1 模板措辞是 AI 撰写的草稿，需临床专家审定。
+- `--llm-mode auto` 的闭环只用 Mock Transport 离线测试过，未用真实 OpenRouter 调用验证；端点可用性和返回格式以实际运行结果为准。
+- 生成器 v1.2 遗留的临床组合问题（例如首发轻度卒中 mRS 4）会原样传到提示词中，本模块不纠正上游取值。
+- 旧草稿备份在 `_archive/pre_v0.1.0_rebuild_20261205_124146/`（含 `backup_manifest.json`，记录原相对路径与 SHA-256）；更早的设计稿在 `_archive/astra_design_20261205/`。
