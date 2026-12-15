@@ -25,6 +25,24 @@ from .llm_reviewer import summarize_usage
 VERSION = "0.1.0"
 SECTION_KEYS = ("1_basic_info", "2_stroke_severity_course", "3_cognition", "4_daily_life_func",
                 "5_emotion_associated", "6_communication", "7_self_perception")
+SECTION8_KEY = "8_personal_routines_and_style"
+SECTION8_FIELD_MAP = (
+    ("everyday_rhythm", "daily_routine_and_habits", "Everyday rhythm"),
+    ("familiar_moment", "anchor_episode", "A familiar moment"),
+    ("habitual_outlook", "habitual_mindset", "Habitual outlook"),
+    ("interpersonal_style", "interpersonal_style", "Interpersonal style"),
+)
+SECTION8_KEYS = tuple(k for k, _, _ in SECTION8_FIELD_MAP)
+LEGACY_PERSONA_PATH_MAP = {
+    f"persona_instantiation.{old}": f"{SECTION8_KEY}.{new}" for new, old, _ in SECTION8_FIELD_MAP
+}
+SELF_PERCEPTION_TRANSLATED_ORDER = (
+    "awareness",
+    "own_words_main_complaint",
+    "biggest_worry",
+    "rehab_goal",
+    "strategies_in_use",
+)
 
 PERSONA_CONTENT = ("daily_routine_and_habits", "anchor_episode", "habitual_mindset", "interpersonal_style")
 _ANNOTATIONS = frozenset({
@@ -47,17 +65,148 @@ def _clinical_content(node):
     return node
 
 
-def case_content(profile: dict) -> dict:
-    """Project new or legacy raw/translated profiles onto the exported case schema."""
-    out = {}
-    for key, val in profile.items():
-        if key == "id" or key in SECTION_KEYS:
-            out[key] = _clinical_content(val)
-        elif key in ("stratum", "persona_instantiation") and isinstance(val, dict):
-            keep = ("cell", "locks") if key == "stratum" else PERSONA_CONTENT
-            subset = {k: _clinical_content(v) for k, v in val.items() if k in keep}
-            if subset:
-                out[key] = subset
+def normalize_habits_list(value):
+    """Join a legacy list[str] daily_routine_and_habits value into one single-line string without losing prose."""
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        parts = []
+        for item in value:
+            cleaned = item.strip()
+            if cleaned:
+                parts.append(cleaned if cleaned[-1] in ".!?" else cleaned + ".")
+        return " ".join(parts)
+    return value
+
+
+def _infer_axis_token(raw_val, allowed: tuple[str, ...], prefix_map: tuple[tuple[str, str], ...]) -> str | None:
+    if isinstance(raw_val, str):
+        stripped = raw_val.strip()
+        if stripped in allowed:
+            return stripped
+        low = stripped.lower()
+        for prefix, canonical in prefix_map:
+            if low.startswith(prefix):
+                return canonical
+    return None
+
+
+def enrich_stratum(profile: dict) -> dict:
+    """Ensure `stratum` always carries explicit Axis A (stroke_severity), Axis B (cognitive_status), phase, and cell."""
+    raw_stratum = profile.get("stratum") if isinstance(profile.get("stratum"), dict) else {}
+    s2 = profile.get("2_stroke_severity_course") if isinstance(profile.get("2_stroke_severity_course"), dict) else {}
+    c3 = profile.get("3_cognition") if isinstance(profile.get("3_cognition"), dict) else {}
+
+    sev = raw_stratum.get("stroke_severity")
+    if sev not in ("mild", "moderate", "severe"):
+        sev = _infer_axis_token(
+            s2.get("nihss_severity"),
+            ("mild", "moderate", "severe"),
+            (("mild", "mild"), ("moderate", "moderate"), ("severe", "severe")),
+        )
+
+    vci = raw_stratum.get("cognitive_status")
+    if vci not in ("mild_vci", "major_vci"):
+        vci = _infer_axis_token(
+            c3.get("overall_vci"),
+            ("mild_vci", "major_vci"),
+            (("mild", "mild_vci"), ("major", "major_vci")),
+        )
+
+    phase = raw_stratum.get("phase")
+    if phase not in ("subacute", "chronic"):
+        phase = _infer_axis_token(
+            s2.get("phase"),
+            ("subacute", "chronic"),
+            (("subacute", "subacute"), ("chronic", "chronic")),
+        )
+
+    orig_cell = str(raw_stratum.get("cell") or "").strip()
+    orig_locks = (
+        [str(x) for x in raw_stratum.get("locks", []) if isinstance(x, str) and x.strip()]
+        if isinstance(raw_stratum.get("locks"), list)
+        else []
+    )
+    derived_cell = f"{sev}_stroke_{vci}_{phase}" if (sev and vci and phase) else ""
+    if orig_cell in ("", "natural", "query", "unconstrained") and derived_cell:
+        cell = derived_cell
+    else:
+        cell = orig_cell or derived_cell or "unclassified"
+
+    sampling_mode = raw_stratum.get("sampling_mode")
+    if not isinstance(sampling_mode, str) or not sampling_mode.strip():
+        if orig_cell in ("natural", "query"):
+            sampling_mode = orig_cell
+        elif not orig_locks:
+            sampling_mode = "natural"
+        else:
+            sampling_mode = None
+
+    out: dict = {"cell": cell}
+    if sev:
+        out["stroke_severity"] = sev
+    if vci:
+        out["cognitive_status"] = vci
+    if phase:
+        out["phase"] = phase
+    if sampling_mode:
+        out["sampling_mode"] = sampling_mode
+    out["locks"] = orig_locks
+    return out
+
+
+def extract_section8_block(profile: dict) -> dict:
+    """Build clean `8_personal_routines_and_style` from Block 8 and/or legacy `persona_instantiation`."""
+    sec8 = profile.get(SECTION8_KEY) if isinstance(profile.get(SECTION8_KEY), dict) else {}
+    pi = profile.get("persona_instantiation") if isinstance(profile.get("persona_instantiation"), dict) else {}
+    out: dict = {}
+    for new_key, old_key, _ in SECTION8_FIELD_MAP:
+        val = sec8.get(new_key)
+        if val is None or (isinstance(val, str) and not val.strip()) or val == []:
+            if old_key in pi and pi.get(old_key) not in (None, "", []):
+                val = pi.get(old_key)
+        val = _clinical_content(val)
+        if new_key == "everyday_rhythm":
+            val = normalize_habits_list(val)
+        out[new_key] = "" if val is None else val
+    for extra_k, extra_v in sec8.items():
+        if extra_k not in out and extra_k.casefold() not in _ANNOTATIONS:
+            out[extra_k] = _clinical_content(extra_v)
+    return out
+
+
+def _clean_self_perception_for_translated(block7: dict) -> dict:
+    """Drop Stage-1 `salient_bottleneck_hints` and keep canonical key order on `7_self_perception`."""
+    out: dict = {}
+    for key in SELF_PERCEPTION_TRANSLATED_ORDER:
+        if key in block7:
+            out[key] = copy.deepcopy(block7[key])
+    for key, val in block7.items():
+        if key != "salient_bottleneck_hints" and key not in out:
+            out[key] = copy.deepcopy(val)
+    return out
+
+
+def case_content(profile: dict, *, strip_hints: bool = False, include_agenda: bool = True) -> dict:
+    """Project raw or translated profiles onto the clean case schema (`1_basic_info`..`8_personal_routines_and_style`)."""
+    out: dict = {}
+    if "id" in profile:
+        out["id"] = _clinical_content(profile["id"])
+    if "stratum" in profile or any(isinstance(profile.get(k), dict) for k in ("2_stroke_severity_course", "3_cognition")):
+        if "stratum" in profile:
+            out["stratum"] = enrich_stratum(profile)
+    for block in SECTION_KEYS:
+        if block in profile:
+            cleaned_block = _clinical_content(profile[block])
+            if block == "7_self_perception" and strip_hints and isinstance(cleaned_block, dict):
+                cleaned_block = _clean_self_perception_for_translated(cleaned_block)
+            out[block] = cleaned_block
+    out[SECTION8_KEY] = extract_section8_block(profile)
+    if include_agenda and isinstance(profile.get("patient_agenda"), dict):
+        pa = profile["patient_agenda"]
+        if isinstance(pa.get("items"), list):
+            out["patient_agenda"] = {
+                "guidance": str(pa.get("guidance") or ""),
+                "items": [str(x) for x in pa["items"]],
+            }
     return out
 
 
@@ -226,6 +375,8 @@ def set_path(root: dict, path: str, value) -> None:
     keys = path.split(".")
     node = root
     for k in keys[:-1]:
+        if not isinstance(node.get(k), dict):
+            node[k] = {}
         node = node[k]
     node[keys[-1]] = value
 
@@ -345,12 +496,12 @@ class ProfileTranslator:
         calls_before = self.api_calls
         usage_before = len(self.usage_records)
         for top, val in profile.items():
-            if diagnostics and top not in SECTION_KEYS:
-                registered = top in self.routing["metadata_passthrough"]
+            if diagnostics and top not in SECTION_KEYS and top != SECTION8_KEY:
+                registered = top in self.routing["metadata_passthrough"] or top == "patient_agenda"
                 records.append({"path": top, "tier": "meta", "route": "metadata_passthrough" if registered else
                                 "auto_passthrough", "registered": registered, "render": "hidden",
                                 "raw_type": type(val).__name__, "sources": ["deepcopy"], "api_calls": 0, "flags": []})
-        for block in SECTION_KEYS:
+        for block in (*SECTION_KEYS, SECTION8_KEY):
             for path, raw in iter_leaves(profile[block], block):
                 route = self.route(path, raw)
                 rec = {"path": path, "tier": route["tier"], "route": route.get("auto", "registered"),
@@ -391,6 +542,8 @@ class ProfileTranslator:
                 set_path(out, path, new)
                 if diagnostics:
                     records.append(rec)
+        if isinstance(out.get("7_self_perception"), dict):
+            out["7_self_perception"] = _clean_self_perception_for_translated(out["7_self_perception"])
         usage = summarize_usage(self.usage_records[usage_before:])
         if not diagnostics:
             return out, billing_totals(usage)
@@ -408,7 +561,8 @@ class ProfileTranslator:
             "api_calls": self.api_calls - calls_before,
             "usage": usage,
             "counts_by_tier": dict(sorted(tiers.items())),
-            "clinical_leaf_count": sum(1 for r in records if r["tier"] != "meta"),
+            "clinical_leaf_count": sum(1 for r in records if r["tier"] != "meta" and not r["path"].startswith(SECTION8_KEY + ".")),
+            "narrative_leaf_count": sum(1 for r in records if r["tier"] == "0C"),
             "unregistered_fields": [r["path"] for r in records if not r["registered"]],
             "flags": [f"{r['path']}: {f}" for r in records for f in r["flags"]],
             "fields": records,

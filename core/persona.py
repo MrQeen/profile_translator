@@ -8,7 +8,9 @@ import re
 from pathlib import Path
 
 from .llm_reviewer import LLMError
-from .translator import ProfileTranslator, TranslationError, get_path, load_json, set_path
+from .translator import (LEGACY_PERSONA_PATH_MAP, SECTION8_KEY, ProfileTranslator,
+                         TranslationError, extract_section8_block, get_path, load_json,
+                         normalize_habits_list, set_path)
 
 
 PATCH_SCHEMA = "acl_sp_manual_6_seeds/1.0"
@@ -29,9 +31,25 @@ PLACEHOLDER = re.compile(r"(?:n/?a|none|null|unknown|tbd|not (?:given|specified|
 
 def slot_paths(routing: dict) -> list[str]:
     paths = [k for k, v in routing["fields"].items() if v["tier"] == "0C"]
-    if len(paths) != 9 or len({k.split(".")[-1] for k in paths}) != 9:
-        raise TranslationError("Expected nine distinct registered narrative slots")
+    if len(paths) != 13 or len({k.split(".")[-1] for k in paths}) != 13:
+        raise TranslationError("Expected thirteen distinct registered narrative slots")
     return paths
+
+
+def normalize_slot_value(key: str, value):
+    if key in (f"{SECTION8_KEY}.everyday_rhythm", "persona_instantiation.daily_routine_and_habits"):
+        return normalize_habits_list(value)
+    return value
+
+
+def _remap_patch_dict(patch: dict) -> dict:
+    remapped = {}
+    for k, v in patch.items():
+        canonical = LEGACY_PERSONA_PATH_MAP.get(k, k)
+        if canonical in remapped and remapped[canonical] != v:
+            raise TranslationError(f"Conflicting patch keys for {canonical}")
+        remapped[canonical] = normalize_slot_value(canonical, v)
+    return remapped
 
 
 def missing(value) -> bool:
@@ -51,9 +69,12 @@ def read_patches(path: Path | None, paths: list[str]) -> dict:
         pid, patch = item["id"], item.get("patch")
         if pid in result:
             raise TranslationError(f"Duplicate patch id: {pid}")
-        if not isinstance(patch, dict) or set(patch).difference(paths):
-            raise TranslationError(f"{pid}: only the nine narrative keys may be patched")
-        result[pid] = item
+        if not isinstance(patch, dict):
+            raise TranslationError(f"{pid}: only the thirteen narrative keys may be patched")
+        mapped_patch = _remap_patch_dict(patch)
+        if set(mapped_patch).difference(paths):
+            raise TranslationError(f"{pid}: only the thirteen narrative keys may be patched")
+        result[pid] = {**item, "patch": mapped_patch}
     return result
 
 
@@ -75,7 +96,7 @@ def problems(profile: dict, key: str, text) -> list[str]:
         issues.append("placeholder")
     if CODE.search(text) or FORBIDDEN.search(text):
         issues.append("code_or_restricted_term")
-    if key.endswith(".own_words_main_complaint") and FIRST_PERSON.search(text):
+    if FIRST_PERSON.search(text):
         issues.append("use_third_person")
     # Narrow high-confidence contradictions only. This is not clinical adjudication.
     if get_path(profile, "1_basic_info.married") is False and re.search(
@@ -117,9 +138,13 @@ memory, fatigue and awareness. Describe daily experiences, without medical label
 codes, names, new diagnoses, specific medicines, unlisted relatives, services or a care team.
 Describe prior work and interests separately from present abilities. For the main complaint use
 the person's own perspective in third person. A goal is a wish, not an attained skill or a
-prescribed solution. Strategies are ordinary routines already used. Do not predict treatment
-success or refer to classes, homework, lesson events, test questions or role-play instructions.
-Do not repeat the structured data as a list. Supply concrete nonempty prose, no placeholders."""
+prescribed solution. Strategies are ordinary routines already used. For Section 3.8 fields when
+requested: everyday_rhythm describes ordinary daily rhythm and habits at home; familiar_moment gives
+one concrete, everyday recent moment at home illustrating how the person manages or checks things
+(never a therapy class event); habitual_outlook describes usual personal outlook and what matters
+day to day; interpersonal_style describes everyday conversational and interpersonal manner. Do not
+predict treatment success or refer to classes, homework, lesson events, test questions or role-play
+instructions. Do not repeat the structured data as a list. Supply concrete nonempty prose, no placeholders."""
 
 
 def _generate(profile, keys, translator, report, notify):
@@ -186,11 +211,17 @@ def prepare(profile: dict, translator: ProfileTranslator, patch: dict | None) ->
               "generated": [], "persona_calls": 0, "agenda_calls": 0, "rejected_attempts": [], "issues": []}
     if patch and patch.get("basis_sha256", digest) != digest:
         raise TranslationError(f"{profile['id']}: patch belongs to a different structured profile")
+    result[SECTION8_KEY] = extract_section8_block(result)
+    result.pop("persona_instantiation", None)
+    mapped_patch = _remap_patch_dict(patch["patch"]) if (patch and isinstance(patch.get("patch"), dict)) else None
     for key in paths:
-        previous = get_path(result, key)
+        raw_prev = get_path(result, key)
+        previous = normalize_slot_value(key, raw_prev)
+        if previous is not raw_prev:
+            set_path(result, key, previous)
         if missing(previous):
             report["missing_before"].append(key)
-        supplied = patch["patch"].get(key) if patch else None
+        supplied = mapped_patch.get(key) if (mapped_patch and key in mapped_patch) else None
         if not missing(supplied):
             if missing(previous):
                 set_path(result, key, supplied)

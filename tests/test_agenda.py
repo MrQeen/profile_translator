@@ -41,7 +41,10 @@ class AgendaTests(unittest.TestCase):
         self.profile = load_json(sample_files[0]) if sample_files else test_fixtures.build_synthetic_profiles(1)[0]
         self.paths = persona.slot_paths(self.engine.routing)
         for key in self.paths:
-            set_path(self.profile, key, "")
+            if not key.startswith("8_personal_routines_and_style."):
+                set_path(self.profile, key, "")
+        self.profile.pop("persona_instantiation", None)
+        self.profile.pop("8_personal_routines_and_style", None)
         self.goal = "He would like to chat with the fishmonger again."
         self.worry = "He worries that he might hold up the queue."
         self.raw = self.tmp / "raw.json"
@@ -69,7 +72,7 @@ class AgendaTests(unittest.TestCase):
                                                      "patch": {agenda.WORRY: self.worry}}]}), encoding="utf-8")
         out, result = self.translate("first", patches_path=manual)
         self.assertTrue(result["ready"])
-        self.assertEqual((result["filled_locally"], result["missing_after"], result["patient_agendas"]), (7, 0, 1))
+        self.assertEqual((result["filled_locally"], result["missing_after"], result["patient_agendas"]), (11, 0, 1))
         slots = load_json(out / "persona_patches.json")["profiles"][0]["patch"]
         self.assertEqual(set(slots), set(self.paths))
         self.assertEqual((slots[agenda.GOAL], slots[agenda.WORRY]), (self.goal, self.worry))
@@ -88,14 +91,16 @@ class AgendaTests(unittest.TestCase):
         self.assertEqual(patient.count(agenda.HEADING), 1)
         self.assertIn(text + "\n\n# 5 Session", patient)
         self.assertIn(text, patient.split("# 4 Patient rules")[1])
-        for path in [here / "therapist.txt", out / "section3/syn_0001.section3.json",
-                     out / "translated_profiles/syn_0001.translated.json"]:
+        for path in [here / "therapist.txt", out / "section3/syn_0001.section3.json"]:
             for fragment in [agenda.HEADING, *points]:
                 self.assertNotIn(fragment, path.read_text(encoding="utf-8"))
+        tr_doc = load_json(out / "translated_profiles/syn_0001.translated.json")
+        self.assertNotIn("salient_bottleneck_hints", tr_doc["7_self_perception"])
+        self.assertEqual(tr_doc["patient_agenda"], {"guidance": agenda.GUIDANCE, "items": points})
 
     def test_stable_between_scenarios_review_replay_and_legacy(self):
         first, result = self.translate("first", emit=False)
-        self.assertEqual(result["filled_locally"], 9)
+        self.assertEqual(result["filled_locally"], 13)
         self.assertFalse((first / "instances").exists())
         bundle = first / "patient_agendas.json"
         patches = first / "persona_patches.json"
@@ -309,11 +314,36 @@ class AgendaTests(unittest.TestCase):
         mock = PersonaTransport({"items": PRIORITIES[:1]})
         result = self.summarize([self.profile], mock, mode="local")
         self.assertTrue(result["ready"])
-        self.assertEqual((result["filled_locally"], result["agenda_calls"], result["api_calls"]), (9, 1, 1))
+        self.assertEqual((result["filled_locally"], result["agenda_calls"], result["api_calls"]), (13, 1, 1))
         self.assertEqual(mock.requests[0]["json_schema"]["name"], "patient_agenda")
-        self.assertEqual(len(json.loads(mock.messages[0][1]["content"])["narratives"]), 9)
+        self.assertEqual(len(json.loads(mock.messages[0][1]["content"])["narratives"]), 13)
         with self.assertRaisesRegex(TranslationError, "--llm-mode auto"):
             self.translate("offline", agenda_mode="llm")
+
+    def test_section38_included_in_agenda_basis_hash_and_local_and_llm_context(self):
+        case_a = self.complete_profile()
+        hash_a = agenda.basis_hash(case_a)
+        for key38 in (
+            "8_personal_routines_and_style.everyday_rhythm",
+            "8_personal_routines_and_style.familiar_moment",
+            "8_personal_routines_and_style.habitual_outlook",
+            "8_personal_routines_and_style.interpersonal_style",
+        ):
+            case_b = copy.deepcopy(case_a)
+            set_path(case_b, key38, "He enjoys tending balcony orchids every morning before breakfast.")
+            self.assertNotEqual(agenda.basis_hash(case_b), hash_a, key38)
+
+        # Explicit preference in Section 3.8 everyday_rhythm is picked up cleanly by local compose().
+        pref_case = copy.deepcopy(self.profile)
+        set_path(pref_case, agenda.GOAL, "He has no particular goal.")
+        set_path(pref_case, agenda.WORRY, "He reports no worries.")
+        set_path(
+            pref_case,
+            "8_personal_routines_and_style.everyday_rhythm",
+            "He enjoys tending balcony orchids every morning.",
+        )
+        composed = agenda.compose(pref_case)
+        self.assertIn("The pleasure of tending balcony orchids every morning.", composed)
 
     def test_resume_preserves_empty_agenda_and_does_not_bill_the_first_case_twice(self):
         cases = [self.complete_profile(), self.complete_profile("SYN-0002")]

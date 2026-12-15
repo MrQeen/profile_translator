@@ -1,4 +1,4 @@
-"""Offline tests for the nine personal fields in the translator's batch entry point."""
+"""Offline tests for the thirteen mandatory personal narrative fields (including Section 3.8) in batch translation."""
 from __future__ import annotations
 
 import copy
@@ -25,7 +25,7 @@ SCHEMA = "acl_sp_manual_6_seeds/1.0"
 WORK = "1_basic_info.pre_stroke_work_and_roles"
 COMPLAINT = "7_self_perception.own_words_main_complaint"
 GOAL = "7_self_perception.rehab_goal"
-SLOTS = {
+LEGACY_9_SLOTS = {
     WORK: "He repaired bicycles in a small workshop before retiring.",
     "2_stroke_severity_course.residual_physical_problems": "His speech sounds less clear when he speaks quickly.",
     "4_daily_life_func.mobility_and_social_change": "He still walks to the market but chats less with the stallholders.",
@@ -36,6 +36,17 @@ SLOTS = {
     GOAL: "He would like to chat with the fishmonger again.",
     "7_self_perception.strategies_in_use": "He slows down and repeats a word if someone looks puzzled.",
 }
+SECTION38_SLOTS = {
+    "8_personal_routines_and_style.everyday_rhythm":
+        "He wakes early for tea and a short market walk, then rests quietly at home after lunch.",
+    "8_personal_routines_and_style.familiar_moment":
+        "Last week at the fish stall he paused when a price query came out slurred and repeated it slowly.",
+    "8_personal_routines_and_style.habitual_outlook":
+        "He values keeping a steady morning timetable and managing familiar errands without fuss.",
+    "8_personal_routines_and_style.interpersonal_style":
+        "He is courteous and good-humoured, opening up when given unhurried time to finish his point.",
+}
+SLOTS = {**LEGACY_9_SLOTS, **SECTION38_SLOTS}
 
 
 class PersonaTransport:
@@ -77,8 +88,10 @@ class TestPersonaCompletion(unittest.TestCase):
         samples = MODULE.parent / "synthetic_profile_generator" / "output" / "profile"
         sample_files = sorted(samples.glob("*_SYN-0001_*.json")) if samples.is_dir() else []
         self.source = load_json(sample_files[0]) if sample_files else test_fixtures.build_synthetic_profiles(1)[0]
-        for field in SLOTS:
+        for field in LEGACY_9_SLOTS:
             set_path(self.source, field, "")
+        self.source.pop("persona_instantiation", None)
+        self.source.pop("8_personal_routines_and_style", None)
         self.source["1_basic_info"].pop("name", None)
         self.source["1_basic_info"].pop("preferred_name", None)
         self.out = self.tmp / "out"
@@ -176,13 +189,109 @@ class TestPersonaCompletion(unittest.TestCase):
             self.assertIn(value, patient)
             self.assertEqual(value in therapist, path.startswith(("1_", "2_")), path)
 
-    def test_fully_blank_case_needs_only_nine_fields_and_no_name(self):
+    def test_fully_blank_case_requests_all_thirteen_fields_and_no_name(self):
         response = {k.split(".")[-1]: v for k, v in SLOTS.items()}
+        self.assertEqual(len(response), 13)
         mock = PersonaTransport(response)
         result = self.translate([self.source], "llm", mock=mock)
         self.assertTrue(result["ready"])
         self.assertEqual(len(mock.requests), 1)
         self.assertEqual(set(mock.requests[0]["json_schema"]["schema"]["properties"]), set(response))
+        sec3 = load_json(self.out / "section3" / "syn_0001.section3.json")
+        sec38 = next(s for s in sec3["sections"] if s["id"] == "3.8")
+        self.assertEqual(sec38["audience"], "patient_only")
+        self.assertEqual(
+            [item["label"] for item in sec38["items"]],
+            ["Everyday rhythm", "A familiar moment", "Habitual outlook", "Interpersonal style"],
+        )
+
+    def test_missing_any_section38_slot_blocks_formal_export(self):
+        for idx, key38 in enumerate(SECTION38_SLOTS):
+            with self.subTest(key38=key38):
+                self.out = self.tmp / f"missing_38_{idx}"
+                case = self.complete()
+                set_path(case, key38, "")
+                result = self.translate([case], "check")
+                self.assertFalse(result["ready"])
+                self.assert_no_exports()
+                report = load_json(self.out / "completeness_report.json")
+                self.assertEqual(report["cases"][0]["missing_after"], [key38])
+
+    def test_legacy_9_key_patch_backward_compatibility_and_filling_section38(self):
+        legacy_patch = self.write_patches(self.source["id"], LEGACY_9_SLOTS)
+
+        # 1. check mode accepts the 9-key patch and reports the 4 missing Section 3.8 slots.
+        self.out = self.tmp / "legacy9_check"
+        check_res = self.translate([self.source], "check", patches=legacy_patch)
+        self.assertFalse(check_res["ready"])
+        self.assertEqual(check_res["missing_after"], 4)
+        check_rep = load_json(self.out / "completeness_report.json")
+        self.assertEqual(check_rep["filled_from_patch"], 9)
+        self.assertEqual(set(check_rep["cases"][0]["missing_after"]), set(SECTION38_SLOTS))
+        self.assert_no_exports()
+
+        # 2. local mode preserves the 9 patched fields verbatim and fills only the 4 missing Section 3.8 fields.
+        self.out = self.tmp / "legacy9_local"
+        local_res = self.translate([self.source], "local", patches=legacy_patch)
+        self.assertTrue(local_res["ready"])
+        self.assertEqual(local_res["filled_locally"], 4)
+        self.assertEqual(local_res["missing_after"], 0)
+        exported_local_patch = load_json(self.out / "persona_patches.json")["profiles"][0]["patch"]
+        self.assertEqual(set(exported_local_patch), set(SLOTS))
+        for k9, v9 in LEGACY_9_SLOTS.items():
+            self.assertEqual(exported_local_patch[k9], v9)
+        for k38 in SECTION38_SLOTS:
+            self.assertTrue(exported_local_patch[k38].strip())
+
+        # 3. llm mode requests ONLY the 4 missing Section 3.8 fields on top of the 9-key patch.
+        self.out = self.tmp / "legacy9_llm"
+        sec38_payload = {k.split(".")[-1]: v for k, v in SECTION38_SLOTS.items()}
+        mock = PersonaTransport(sec38_payload)
+        llm_res = self.translate([self.source], "llm", patches=legacy_patch, mock=mock)
+        self.assertTrue(llm_res["ready"])
+        self.assertEqual(len(mock.requests), 1)
+        self.assertEqual(
+            set(mock.requests[0]["json_schema"]["schema"]["properties"]),
+            {"everyday_rhythm", "familiar_moment", "habitual_outlook", "interpersonal_style"},
+        )
+        exported_llm_patch = load_json(self.out / "persona_patches.json")["profiles"][0]["patch"]
+        self.assertEqual(exported_llm_patch, SLOTS)
+
+        # 4. Legacy persona_instantiation.* patch keys are also auto-mapped cleanly to 8_personal_routines_and_style.*.
+        self.out = self.tmp / "legacy_pi_keys_patch"
+        legacy_pi_patch = self.write_patches(self.source["id"], {
+            **LEGACY_9_SLOTS,
+            "persona_instantiation.daily_routine_and_habits": SECTION38_SLOTS["8_personal_routines_and_style.everyday_rhythm"],
+            "persona_instantiation.anchor_episode": SECTION38_SLOTS["8_personal_routines_and_style.familiar_moment"],
+            "persona_instantiation.habitual_mindset": SECTION38_SLOTS["8_personal_routines_and_style.habitual_outlook"],
+            "persona_instantiation.interpersonal_style": SECTION38_SLOTS["8_personal_routines_and_style.interpersonal_style"],
+        })
+        pi_res = self.translate([self.source], "check", patches=legacy_pi_patch)
+        self.assertTrue(pi_res["ready"])
+
+    def test_existing_list_daily_routine_normalized_without_discarding_prose(self):
+        case = self.complete()
+        case.pop("8_personal_routines_and_style", None)
+        case["persona_instantiation"] = {
+            "daily_routine_and_habits": [
+                "Wakes early for tea and simple stretching",
+                "Takes a quiet rest after lunch.",
+            ],
+            "anchor_episode": SECTION38_SLOTS["8_personal_routines_and_style.familiar_moment"],
+            "habitual_mindset": SECTION38_SLOTS["8_personal_routines_and_style.habitual_outlook"],
+            "interpersonal_style": SECTION38_SLOTS["8_personal_routines_and_style.interpersonal_style"],
+        }
+        result = self.translate([case], "check")
+        self.assertTrue(result["ready"])
+        expected_rhythm = "Wakes early for tea and simple stretching. Takes a quiet rest after lunch."
+        tr = load_json(self.out / "translated_profiles" / "syn_0001.translated.json")
+        self.assertNotIn("persona_instantiation", tr)
+        self.assertNotIn("salient_bottleneck_hints", tr["7_self_perception"])
+        self.assertEqual(tr["8_personal_routines_and_style"]["everyday_rhythm"], expected_rhythm)
+        patient_txt = (self.out / "instances" / "syn_0001" / "patient.txt").read_text(encoding="utf-8")
+        therapist_txt = (self.out / "instances" / "syn_0001" / "therapist.txt").read_text(encoding="utf-8")
+        self.assertIn(f"- Everyday rhythm: {expected_rhythm}", patient_txt)
+        self.assertNotIn(expected_rhythm, therapist_txt)
 
     def test_minimax_prompt_has_schema_and_local_validation_rejects_wrong_response(self):
         self.config["openrouter"].update(drafter_model="minimax/minimax-m4", drafter_reasoning_effort="max")
@@ -395,7 +504,7 @@ class TestPersonaCompletion(unittest.TestCase):
         self.assert_no_exports()
         self.assertFalse(mock.requests)
         report = load_json(self.out / "completeness_report.json")
-        self.assertEqual((report["persona_calls"], report["missing_after"]), (0, 9))
+        self.assertEqual((report["persona_calls"], report["missing_after"]), (0, 13))
         self.assertIn("persona_client_unavailable", report["cases"][0]["issues"])
 
     def test_bad_enum_and_raw_household_contradiction_block_export(self):

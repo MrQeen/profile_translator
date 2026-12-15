@@ -25,7 +25,8 @@ import translate as cli  # noqa: E402
 from core import renderer, scale_templates  # noqa: E402
 from core.linter import find_gendered_words, lint_phrase  # noqa: E402
 from core.llm_reviewer import EvidenceBank, LLMError, OpenRouterClient, _fallback_params, find_api_key  # noqa: E402
-from core.translator import (SECTION_KEYS, DictionaryStore, UnresolvedValueError, case_content, iter_leaves,  # noqa: E402
+from core.translator import (SECTION8_KEY, SECTION_KEYS, DictionaryStore, UnresolvedValueError,  # noqa: E402
+                             case_content, enrich_stratum, get_path, iter_leaves,
                              load_generator_vocabulary, load_json)
 import fixtures as test_fixtures  # noqa: E402
 
@@ -115,14 +116,18 @@ class TempWorkspaceMixin:
 
 class TestDictionaryAndRouting(unittest.TestCase):
     def test_routing_declares_all_60_clinical_leaves(self):
-        self.assertEqual(len(ROUTING["fields"]), 60)
+        self.assertEqual(len(ROUTING["fields"]), 64)
+        clinical_fields = [p for p in ROUTING["fields"] if p.split(".", 1)[0] in SECTION_KEYS]
+        persona_38_fields = [p for p in ROUTING["fields"] if p.startswith(SECTION8_KEY + ".")]
+        self.assertEqual(len(clinical_fields), 60)
+        self.assertEqual(len(persona_38_fields), 4)
         for name, prof in profiles():
             leaves = [p for b in SECTION_KEYS for p, _ in iter_leaves(prof[b], b)]
-            self.assertEqual(sorted(leaves), sorted(ROUTING["fields"]), name)
+            self.assertEqual(sorted(leaves), sorted(clinical_fields), name)
         tiers = {}
         for f in ROUTING["fields"].values():
             tiers[f["tier"]] = tiers.get(f["tier"], 0) + 1
-        self.assertEqual(tiers, {"0A": 11, "0B": 5, "0C": 9, "1": 3, "2": 32})
+        self.assertEqual(tiers, {"0A": 11, "0B": 5, "0C": 13, "1": 3, "2": 32})
 
     def test_dictionary_covers_every_generator_tier2_value_and_passes_linter(self):
         vocab = load_generator_vocabulary(WORKSPACE)
@@ -238,15 +243,31 @@ class TestBatchOffline(unittest.TestCase, TempWorkspaceMixin):
         for name, prof in profiles():
             case = renderer.instance_id_for(prof["id"])
             tr = load_json(self.out / "translated_profiles" / f"{case}.translated.json")
-            self.assertEqual(list(tr), list(case_content(prof)), name)
-            self.assertEqual(structure(tr), structure(case_content(prof)), name)
+            expected_base = case_content(prof, strip_hints=True)
+            expected_base["patient_agenda"] = {"guidance": cli.agenda.GUIDANCE, "items": []}
+            self.assertEqual(list(tr), list(expected_base), name)
+            self.assertEqual(structure(tr), structure(expected_base), name)
             self.assertEqual(tr["id"], prof["id"])
-            self.assertEqual(tr["stratum"], prof["stratum"])
+            self.assertEqual(tr["stratum"], enrich_stratum(prof))
+            self.assertIn("stroke_severity", tr["stratum"])
+            self.assertIn("cognitive_status", tr["stratum"])
+            self.assertIn("phase", tr["stratum"])
+            self.assertNotIn("salient_bottleneck_hints", tr["7_self_perception"])
+            self.assertEqual(
+                list(tr["7_self_perception"]),
+                ["awareness", "own_words_main_complaint", "biggest_worry", "rehab_goal", "strategies_in_use"],
+            )
+            self.assertEqual(
+                list(tr[SECTION8_KEY]),
+                ["everyday_rhythm", "familiar_moment", "habitual_outlook", "interpersonal_style"],
+            )
+            self.assertNotIn("persona_instantiation", tr)
             for path, f in ROUTING["fields"].items():
-                raw = prof
-                new = tr
-                for k in path.split("."):
-                    raw, new = raw[k], new[k]
+                if path == "7_self_perception.salient_bottleneck_hints":
+                    self.assertIsNone(get_path(tr, path))
+                    continue
+                raw = get_path(expected_base, path)
+                new = get_path(tr, path)
                 if f["tier"] in TIER0:
                     self.assertEqual(new, raw, path)
                     self.assertIs(type(new), type(raw), path)
@@ -280,7 +301,17 @@ class TestBatchOffline(unittest.TestCase, TempWorkspaceMixin):
         tr, metrics = self.translator.translate(prof)
         self.assertEqual(set(metrics), {"api_calls", "cost_usd", "cost_reported_calls", "prompt_tokens", "completion_tokens"})
         self.assertEqual(prof, original)
-        self.assertEqual(tr["persona_instantiation"], {"daily_routine_and_habits": ["Checks a paper diary each morning."]})
+        self.assertNotIn("persona_instantiation", tr)
+        self.assertNotIn("salient_bottleneck_hints", tr["7_self_perception"])
+        self.assertEqual(
+            tr[SECTION8_KEY],
+            {
+                "everyday_rhythm": "Checks a paper diary each morning.",
+                "familiar_moment": "",
+                "habitual_outlook": "",
+                "interpersonal_style": "",
+            },
+        )
         self.assertEqual(tr["4_daily_life_func"]["additional_notes"],
                          [{"observations": "Keeps a note of the source of a payment."}])
         scn = cli.load_scenario("check_in_general", CONFIG)
@@ -441,7 +472,7 @@ class TestSection3JsonDefault(unittest.TestCase):
         expected = [("3.1", "1_basic_info", "shared"), ("3.2", "2_stroke_severity_course", "shared"),
                     ("3.3", "3_cognition", "shared"), ("3.4", "4_daily_life_func", "patient_only"),
                     ("3.5", "5_emotion_associated", "patient_only"), ("3.6", "7_self_perception", "patient_only"),
-                    ("3.7", "6_communication", "patient_only")]
+                    ("3.7", "6_communication", "patient_only"), ("3.8", SECTION8_KEY, "patient_only")]
         for _, prof in profiles():
             case = renderer.instance_id_for(prof["id"])
             d = self.load(case)
@@ -450,6 +481,7 @@ class TestSection3JsonDefault(unittest.TestCase):
             self.assertEqual([(x["id"], x["audience"]) for x in d["sections"]], [(i, a) for i, _, a in expected])
             self.assertEqual(d["sections"][5]["title"], "The patient's own view")
             self.assertEqual(d["sections"][6]["title"], "Communication")
+            self.assertEqual(d["sections"][7]["title"], "Personal routines, experiences and interaction style")
             self.assertIn("has not seen this record", d["intro"]["shared"])
             self.assertEqual(d["patient_reference"]["refer_to_as"], "the patient")
             self.assertFalse(d["patient_reference"]["has_name"])

@@ -1,22 +1,21 @@
-"""Single-patient JSON profile builder (`psci_patient_profile/1.0`) for direct scenario splicing.
+"""Scenario prompt replacement & splicing helpers for clean single-patient translated JSON profiles.
 
-Every JSON document produced here represents strictly ONE patient (never a multi-patient bundle
-or `"cases"` array). Different patients are always saved as separate `.json` files.
-
-Builds drop-in Markdown replacement blocks aligned with Finalized Scenarios:
-- `patient.txt` Section 3 (`# 3 Patient profile` .. before `# 4 Patient rules`), including 3.1-3.7
-  and optional 3.8 when `persona_instantiation` routines/anchors are present.
+Accepts a clean `<case>.translated.json` profile directly (containing `1_basic_info`..`8_personal_routines_and_style`
+and `patient_agenda`) and builds drop-in Markdown replacement blocks aligned with Finalized Scenarios:
+- `patient.txt` Section 3 (`# 3 Patient profile` .. before `# 4 Patient rules`), including mandatory
+  3.1-3.8 (`3.1`-`3.3` shared background, `3.4`-`3.8` patient only).
 - `patient.txt` `[Patient Agenda]` at the end of Section 4 (before `# 5 Session`).
 - `therapist.txt` Section 3 (`# 3 Patient profile` .. before `# 4 Therapist rules`), shared 3.1-3.3 only.
 """
 from __future__ import annotations
 
 import copy
-import datetime as _dt
+from functools import lru_cache
+from pathlib import Path
 import re
 
-from . import agenda, persona, renderer
-from .translator import VERSION, dump_json_bytes, sha256_bytes
+from . import agenda, renderer
+from .translator import TranslationError, extract_section8_block, load_json
 
 PATIENT_PROFILE_SCHEMA = "psci_patient_profile/1.0"
 
@@ -49,29 +48,25 @@ ANCHORS = {
 }
 
 _PERSONA_38_FIELDS = (
-    ("daily_routine_and_habits", "Everyday rhythm"),
-    ("anchor_episode", "A familiar moment"),
-    ("habitual_mindset", "Habitual outlook"),
+    ("everyday_rhythm", "Everyday rhythm"),
+    ("familiar_moment", "A familiar moment"),
+    ("habitual_outlook", "Habitual outlook"),
     ("interpersonal_style", "Interpersonal style"),
 )
 
 
+@lru_cache(maxsize=1)
+def _default_routing() -> dict:
+    return load_json(Path(__file__).resolve().parents[1] / "spec" / "field_routing.json")
+
+
 def _section38_items(translated: dict) -> list[dict]:
-    pi = translated.get("persona_instantiation")
-    if not isinstance(pi, dict):
-        return []
+    sec8 = extract_section8_block(translated)
     items: list[dict] = []
     for key, label in _PERSONA_38_FIELDS:
-        val = pi.get(key)
-        if isinstance(val, list):
-            parts = [renderer.sentence(v) for v in val if isinstance(v, str) and v.strip()]
-            text = " ".join(parts).strip()
-        elif isinstance(val, str) and val.strip():
-            text = renderer.sentence(val)
-        else:
-            text = ""
-        if text:
-            items.append({"label": label, "text": text})
+        val = sec8.get(key)
+        if isinstance(val, str) and val.strip():
+            items.append({"label": label, "text": renderer.sentence(val)})
     return items
 
 
@@ -85,11 +80,21 @@ def _recorded_interval_item(translated: dict, existing_items: list[dict]) -> dic
     return None
 
 
-def build_patient_section3_markdown(translated: dict, section3: dict) -> str:
+def build_patient_section3_markdown(
+    translated: dict,
+    section3: dict | None = None,
+    *,
+    routing: dict | None = None,
+) -> str:
     """Render complete `# 3 Patient profile` Markdown block matching Finalized Scenarios `patient.txt`."""
+    if section3 is None:
+        section3 = renderer.build_section3_json(translated, routing or _default_routing())
     lines = ["# 3 Patient profile", "", PATIENT_SECTION3_INTRO]
+    seen_38 = False
     for part in section3["sections"]:
         sid = part["id"]
+        if sid == "3.8":
+            seen_38 = True
         aud = "background for the role" if sid in renderer.SHARED else "patient only"
         lines.extend(["", f"## {sid} {part['title']} ({aud})", ""])
         items = list(part["items"])
@@ -98,15 +103,23 @@ def build_patient_section3_markdown(translated: dict, section3: dict) -> str:
             if extra is not None:
                 items.append(extra)
         lines.extend(renderer.format_item(item) for item in items)
-    items_38 = _section38_items(translated)
-    if items_38:
-        lines.extend(["", "## 3.8 Personal routines, experiences and interaction style (patient only)", ""])
-        lines.extend(renderer.format_item(item) for item in items_38)
+    if not seen_38:
+        items_38 = _section38_items(translated)
+        if items_38:
+            lines.extend(["", "## 3.8 Personal routines, experiences and interaction style (patient only)", ""])
+            lines.extend(renderer.format_item(item) for item in items_38)
     return "\n".join(lines).strip()
 
 
-def build_therapist_section3_markdown(translated: dict, section3: dict) -> str:
+def build_therapist_section3_markdown(
+    translated: dict,
+    section3: dict | None = None,
+    *,
+    routing: dict | None = None,
+) -> str:
     """Render complete `# 3 Patient profile` shared 3.1-3.3 Markdown block matching Finalized Scenarios `therapist.txt`."""
+    if section3 is None:
+        section3 = renderer.build_section3_json(translated, routing or _default_routing())
     lines = ["# 3 Patient profile", "", THERAPIST_SECTION3_INTRO]
     for part in section3["sections"]:
         if part["id"] not in renderer.SHARED:
@@ -116,87 +129,52 @@ def build_therapist_section3_markdown(translated: dict, section3: dict) -> str:
     return "\n".join(lines).strip()
 
 
-def build_patient_json(
-    *,
-    raw_profile: dict,
-    completed_profile: dict,
+def build_replacement_blocks(
     translated_profile: dict,
-    section3: dict,
-    persona_patch: dict,
-    agenda_items: list[str],
-    agenda_source: str,
-    completeness: dict,
-    provider: str = "offline",
-    created_at_utc: str | None = None,
+    section3: dict | None = None,
+    *,
+    agenda_items: list[str] | None = None,
+    routing: dict | None = None,
+    require_section38: bool = True,
 ) -> dict:
-    """Build a standalone `psci_patient_profile/1.0` JSON document for ONE single patient."""
-    pid = str(translated_profile.get("id") or raw_profile.get("id") or "")
-    case_key = renderer.instance_id_for(pid, "{case}") if pid else "case"
-    patient_sec3_md = build_patient_section3_markdown(translated_profile, section3)
-    therapist_sec3_md = build_therapist_section3_markdown(translated_profile, section3)
+    """Build Finalized Scenarios Markdown replacement blocks directly from a clean translated profile JSON."""
+    pid = str(translated_profile.get("id") or "")
+    sec3 = section3 if section3 is not None else renderer.build_section3_json(
+        translated_profile, routing or _default_routing()
+    )
+    patient_sec3_md = build_patient_section3_markdown(translated_profile, sec3)
+    therapist_sec3_md = build_therapist_section3_markdown(translated_profile, sec3)
+    if require_section38:
+        sec38 = next((s for s in sec3.get("sections", []) if s.get("id") == "3.8"), None)
+        expected_38_labels = [label for _, label in _PERSONA_38_FIELDS]
+        actual_38_labels = [
+            item.get("label")
+            for item in (sec38.get("items", []) if isinstance(sec38, dict) else [])
+            if isinstance(item, dict) and str(item.get("text", "")).strip()
+        ]
+        if not sec38 or actual_38_labels[:4] != expected_38_labels:
+            raise TranslationError(f"{pid or 'profile'}: mandatory Section 3.8 items missing in formal export")
+        sec38_heading = "## 3.8 Personal routines, experiences and interaction style (patient only)"
+        if patient_sec3_md.count(sec38_heading) != 1:
+            raise TranslationError(f"{pid or 'profile'}: expected exactly one mandatory Section 3.8 block in patient Section 3")
+        if "## 3.8" in therapist_sec3_md:
+            raise TranslationError(f"{pid or 'profile'}: private Section 3.8 leaked into therapist Section 3")
+
+    if agenda_items is None:
+        pa = translated_profile.get("patient_agenda")
+        agenda_items = list(pa["items"]) if (isinstance(pa, dict) and isinstance(pa.get("items"), list)) else []
     agenda_md = agenda.render(agenda_items) if agenda_items else ""
 
-    agenda_sha = renderer.sha256_text(agenda_md)
-    patient_sec3_sha = renderer.sha256_text(patient_sec3_md)
-    therapist_sec3_sha = renderer.sha256_text(therapist_sec3_md)
-    agenda_basis = agenda.basis_hash(completed_profile)
-    raw_sha = sha256_bytes(dump_json_bytes(raw_profile))
-    translated_sha = sha256_bytes(dump_json_bytes(translated_profile))
-    sec3_json_sha = sha256_bytes(dump_json_bytes(section3))
-
-    replacement = {
+    return {
         "patient_section3_markdown": patient_sec3_md,
         "patient_agenda_markdown": agenda_md,
         "therapist_section3_markdown": therapist_sec3_md,
         "anchors": copy.deepcopy(ANCHORS),
         "hashes": {
-            "agenda_sha256": agenda_sha,
-            "patient_section3_sha256": patient_sec3_sha,
-            "therapist_section3_sha256": therapist_sec3_sha,
+            "agenda_sha256": renderer.sha256_text(agenda_md),
+            "patient_section3_sha256": renderer.sha256_text(patient_sec3_md),
+            "therapist_section3_sha256": renderer.sha256_text(therapist_sec3_md),
         },
-    }
-    patient_agenda_obj = {
-        "schema": agenda.SCHEMA,
-        "audience": "patient_only",
-        "source": agenda_source,
-        "guidance": agenda.GUIDANCE,
-        "items": list(agenda_items),
-        "count": len(agenda_items),
-        "basis_sha256": agenda_basis,
-        "agenda_sha256": agenda_sha,
-    }
-    persona_patch_obj = {
-        "schema": persona.PATCH_SCHEMA,
-        "id": pid,
-        "basis_sha256": persona_patch["basis_sha256"],
-        "patch": dict(persona_patch["patch"]),
-    }
-    hashes = {
-        "agenda_sha256": agenda_sha,
-        "patient_section3_sha256": patient_sec3_sha,
-        "therapist_section3_sha256": therapist_sec3_sha,
-        "persona_basis_sha256": persona_patch["basis_sha256"],
-        "agenda_basis_sha256": agenda_basis,
-        "raw_profile_sha256": raw_sha,
-        "translated_profile_sha256": translated_sha,
-        "section3_json_sha256": sec3_json_sha,
-    }
-    timestamp = created_at_utc or _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
-    return {
-        "schema": PATIENT_PROFILE_SCHEMA,
-        "translator_version": VERSION,
-        "created_at_utc": timestamp,
-        "provider": provider,
-        "profile_id": pid,
-        "case_key": case_key,
-        "replacement": replacement,
-        "patient_agenda": patient_agenda_obj,
-        "persona_patch": persona_patch_obj,
-        "section3": section3,
-        "translated_profile": translated_profile,
-        "raw_profile": raw_profile,
-        "hashes": hashes,
-        "completeness": copy.deepcopy(completeness),
     }
 
 
@@ -210,8 +188,25 @@ def _replace_between_headings(text: str, start_heading: str, before_heading: str
     return replaced
 
 
-def splice_scenario_prompts(patient_template: str, therapist_template: str, replacement: dict) -> tuple[str, str]:
-    """Splice a patient JSON's `replacement` blocks into a Finalized Scenario `patient.txt` & `therapist.txt` pair."""
+def splice_scenario_prompts(
+    patient_template: str,
+    therapist_template: str,
+    profile_or_replacement: dict,
+    *,
+    routing: dict | None = None,
+    require_section38: bool = True,
+) -> tuple[str, str]:
+    """Splice a clean translated patient JSON (or pre-built `replacement` dict) into `patient.txt` & `therapist.txt`."""
+    if (
+        isinstance(profile_or_replacement, dict)
+        and "patient_section3_markdown" in profile_or_replacement
+        and "therapist_section3_markdown" in profile_or_replacement
+    ):
+        replacement = profile_or_replacement
+    else:
+        replacement = build_replacement_blocks(
+            profile_or_replacement, routing=routing, require_section38=require_section38
+        )
     anchors = replacement.get("anchors") or ANCHORS
     p_sec3_anc = anchors["patient_section3"]
     p_ag_anc = anchors["patient_agenda"]

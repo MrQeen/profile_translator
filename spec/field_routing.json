@@ -4,14 +4,13 @@
   "tiers": {
     "0A": "Demographic and risk-factor literal: JSON keeps original value and native type; TXT uses light concatenation.",
     "0B": "Internal control or dual-unit field: JSON keeps original value; TXT de-duplicates (time) or hides (sampler controls).",
-    "0C": "Personal / free-text slot: JSON keeps original string; TXT renders the line only when non-empty.",
+    "0C": "Personal / free-text slot (13 mandatory narrative fields across Sections 3.1, 3.2, 3.4, 3.5, 3.6 and 3.8): JSON keeps original string; formal export requires all 13 non-empty; draft preview omits empty lines.",
     "1": "Deterministic clinical scale template (no LLM): JSON value becomes the template phrase; the score remains in the phrase.",
     "2": "Dictionary lookup in spec/clinical_sp_dictionary.json; unknown values go through the Drafter -> Gate A -> Verifier loop when --llm-mode auto."
   },
   "metadata_passthrough": [
     "id",
-    "stratum",
-    "persona_instantiation"
+    "stratum"
   ],
   "sections": {
     "1_basic_info": {
@@ -47,6 +46,11 @@
     "6_communication": {
       "render": "3.7",
       "title": "Communication",
+      "audience": "patient_only"
+    },
+    "8_personal_routines_and_style": {
+      "render": "3.8",
+      "title": "Personal routines, experiences and interaction style",
       "audience": "patient_only"
     }
   },
@@ -357,7 +361,8 @@
       "tier": "0B",
       "label": "Salient bottleneck hints (sampler control)",
       "render": "hidden",
-      "json_type": "list"
+      "json_type": "list",
+      "note": "Stage-1 sampler control only; omitted from translated output and prompts"
     },
     "7_self_perception.own_words_main_complaint": {
       "tier": "0C",
@@ -381,6 +386,30 @@
       "tier": "0C",
       "label": "Strategies already in use",
       "render": "3.6",
+      "json_type": "str"
+    },
+    "8_personal_routines_and_style.everyday_rhythm": {
+      "tier": "0C",
+      "label": "Everyday rhythm",
+      "render": "3.8",
+      "json_type": "str"
+    },
+    "8_personal_routines_and_style.familiar_moment": {
+      "tier": "0C",
+      "label": "A familiar moment",
+      "render": "3.8",
+      "json_type": "str"
+    },
+    "8_personal_routines_and_style.habitual_outlook": {
+      "tier": "0C",
+      "label": "Habitual outlook",
+      "render": "3.8",
+      "json_type": "str"
+    },
+    "8_personal_routines_and_style.interpersonal_style": {
+      "tier": "0C",
+      "label": "Interpersonal style",
+      "render": "3.8",
       "json_type": "str"
     }
   },

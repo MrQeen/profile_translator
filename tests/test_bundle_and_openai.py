@@ -1,5 +1,6 @@
-"""Tests for per-patient clean JSON export (`psci_patient_profile/1.0`), Finalized Scenarios splicing,
-native OpenAI API support / strict JSON Schemas, and standalone missing-file resilience.
+"""Tests for clean single-patient translated JSON export (`synthetic/` + `translated/` folders),
+mandatory Section 3.8 (`8_personal_routines_and_style`), removal of `salient_bottleneck_hints`,
+Axis A x Axis B stratification (`stratum`), Finalized Scenarios splicing, and OpenAI strict schemas.
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,11 +26,11 @@ for p in (MODULE_DIR, MODULE_DIR / "tests", MODULE_DIR / "tools"):
 import translate as cli  # noqa: E402
 import generate_one_bundle as one_bundle  # noqa: E402
 import generate_profiles as gen_profiles  # noqa: E402
-from core import agenda, bundle, persona, renderer  # noqa: E402
+from core import agenda, bundle, local_persona, persona, renderer  # noqa: E402
 from core.llm_reviewer import (DRAFT_SCHEMA, VERIFY_SCHEMA, EvidenceBank, LLMError,  # noqa: E402
                                _fallback_params, _load_yaml_params, to_openai_strict_schema,
                                validate_openai_strict_schema)
-from core.translator import TranslationError, load_json, set_path  # noqa: E402
+from core.translator import TranslationError, enrich_stratum, load_json, set_path  # noqa: E402
 import fixtures as test_fixtures  # noqa: E402
 
 SAMPLE_SLOTS = {
@@ -50,6 +52,14 @@ SAMPLE_SLOTS = {
         "She wants to pace her morning errands so she keeps steady energy through the afternoon.",
     "7_self_perception.strategies_in_use":
         "She writes the day's main appointment on a wall calendar and rests briefly after lunch.",
+    "8_personal_routines_and_style.everyday_rhythm":
+        "She wakes early for tea and balcony plant care in the morning, then rests quietly indoors after lunch.",
+    "8_personal_routines_and_style.familiar_moment":
+        "Earlier this week she paused over the wall calendar before breakfast to double-check a morning clinic date.",
+    "8_personal_routines_and_style.habitual_outlook":
+        "She values keeping everyday home routines tidy, unhurried and self-reliant without fussing others.",
+    "8_personal_routines_and_style.interpersonal_style":
+        "She is warm and courteous, opening up easily when asked one plain everyday question at a time.",
 }
 
 SAMPLE_AGENDA_ITEMS = [
@@ -57,22 +67,19 @@ SAMPLE_AGENDA_ITEMS = [
     "Holding on to everyday independence without putting extra strain on your husband.",
 ]
 
-EXPECTED_PATIENT_TOP_KEYS = {
-    "schema",
-    "translator_version",
-    "created_at_utc",
-    "provider",
-    "profile_id",
-    "case_key",
-    "replacement",
+EXPECTED_CLEAN_TRANSLATED_KEYS = [
+    "id",
+    "stratum",
+    "1_basic_info",
+    "2_stroke_severity_course",
+    "3_cognition",
+    "4_daily_life_func",
+    "5_emotion_associated",
+    "6_communication",
+    "7_self_perception",
+    "8_personal_routines_and_style",
     "patient_agenda",
-    "persona_patch",
-    "section3",
-    "translated_profile",
-    "raw_profile",
-    "hashes",
-    "completeness",
-}
+]
 
 # Profile-neutral Finalized Scenario template matching the 5-module layout of patient.txt & therapist.txt.
 FINALIZED_PATIENT_TEMPLATE = """# 1 System prompt
@@ -217,7 +224,7 @@ class OpenAIStrictMockTransport:
         }
 
 
-class TestPerPatientJsonAndSplicing(unittest.TestCase):
+class TestCleanTranslatedJsonAndSplicing(unittest.TestCase):
     def setUp(self):
         self.tmp_ctx = tempfile.TemporaryDirectory(prefix="pt_patient_json_test_")
         self.addCleanup(self.tmp_ctx.cleanup)
@@ -232,14 +239,13 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
         offline.start()
         self.addCleanup(offline.stop)
 
-    def test_single_patient_json_structure_and_patients_only_cleanup(self):
-        raw_copy = copy.deepcopy(self.raw_profile)
-        for k in SAMPLE_SLOTS:
-            set_path(raw_copy, k, "")
+    def test_single_patient_clean_translated_json_structure_and_no_wrapper_clutter(self):
+        raw_copy = test_fixtures.build_synthetic_profiles(1)[0]
+        self.assertIn("salient_bottleneck_hints", raw_copy["7_self_perception"])
         raw_file = self.tmp / "raw_one.json"
         raw_file.write_text(json.dumps(raw_copy), encoding="utf-8")
 
-        patient_path = self.tmp / "single_out" / "syn_0001.json"
+        patient_path = self.tmp / "single_out" / "syn_0001.translated.json"
         work_dir = self.tmp / "scratch_work"
         mock = OpenAIStrictMockTransport([
             {k.rsplit(".", 1)[-1]: v for k, v in SAMPLE_SLOTS.items()},
@@ -262,32 +268,46 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
         self.assertTrue(summary["ready"])
         self.assertEqual(summary["api_calls"], 2)
         self.assertTrue(patient_path.is_file())
-        # Scratch directory should have no leftover multi-folder artifacts or lock/checkpoint files.
         self.assertFalse(work_dir.exists())
         self.assertEqual(list(patient_path.parent.iterdir()), [patient_path])
 
         doc = load_json(patient_path)
-        self.assertEqual(set(doc.keys()), EXPECTED_PATIENT_TOP_KEYS)
-        self.assertEqual(doc["schema"], "psci_patient_profile/1.0")
-        self.assertEqual(doc["provider"], "openai")
-        self.assertEqual(doc["profile_id"], "SYN-0001")
-        self.assertEqual(doc["case_key"], "syn_0001")
-        self.assertNotIn("cases", doc)
-        self.assertNotIn("cases", doc["completeness"])
-        self.assertNotIn("profile_count", doc)
-        self.assertNotIn("single_profile", doc)
+        self.assertEqual(list(doc.keys()), EXPECTED_CLEAN_TRANSLATED_KEYS)
+        for forbidden_wrapper_key in (
+            "schema", "raw_profile", "translated_profile", "hashes",
+            "completeness", "persona_patch", "replacement", "cases", "persona_instantiation",
+        ):
+            self.assertNotIn(forbidden_wrapper_key, doc)
 
-        # Raw profile preserves empty Stage-1 narrative slots before completion; persona_patch holds the 9 completed slots.
-        self.assertEqual(doc["raw_profile"]["7_self_perception"]["rehab_goal"], "")
-        self.assertEqual(doc["persona_patch"]["patch"], SAMPLE_SLOTS)
-        self.assertEqual(doc["patient_agenda"]["items"], SAMPLE_AGENDA_ITEMS)
-        self.assertEqual(doc["patient_agenda"]["count"], 2)
-        self.assertEqual(doc["patient_agenda"]["agenda_sha256"], doc["replacement"]["hashes"]["agenda_sha256"])
-        self.assertTrue(doc["completeness"]["ready"])
-        self.assertEqual(doc["completeness"]["id"], "SYN-0001")
+        self.assertEqual(doc["id"], "SYN-0001")
+        self.assertEqual(doc["stratum"]["stroke_severity"], "moderate")
+        self.assertEqual(doc["stratum"]["cognitive_status"], "mild_vci")
+        self.assertEqual(doc["stratum"]["phase"], "chronic")
 
-    def test_exact_splicing_into_finalized_scenario_with_and_without_agenda_and_section38(self):
+        # 7_self_perception has ONLY the 5 required keys in order (no salient_bottleneck_hints!)
+        self.assertNotIn("salient_bottleneck_hints", doc["7_self_perception"])
+        self.assertEqual(
+            list(doc["7_self_perception"].keys()),
+            ["awareness", "own_words_main_complaint", "biggest_worry", "rehab_goal", "strategies_in_use"],
+        )
+
+        # 8_personal_routines_and_style has all 4 mandatory Section 3.8 keys non-empty!
+        self.assertEqual(
+            list(doc["8_personal_routines_and_style"].keys()),
+            ["everyday_rhythm", "familiar_moment", "habitual_outlook", "interpersonal_style"],
+        )
+        for k38, val38 in doc["8_personal_routines_and_style"].items():
+            self.assertTrue(isinstance(val38, str) and val38.strip(), k38)
+
+        # patient_agenda is embedded directly with guidance + items
+        self.assertEqual(
+            doc["patient_agenda"],
+            {"guidance": agenda.GUIDANCE, "items": SAMPLE_AGENDA_ITEMS},
+        )
+
+    def test_exact_splicing_directly_from_clean_translated_json(self):
         prof_with_38 = copy.deepcopy(self.raw_profile)
+        prof_with_38.pop("8_personal_routines_and_style", None)
         prof_with_38["persona_instantiation"] = {
             "daily_routine_and_habits": ["Checks the wall calendar after breakfast", "Takes a quiet rest after lunch."],
             "anchor_episode": "Paused on the stairs when carrying laundry and decided to ask for a hand.",
@@ -298,36 +318,47 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
         raw_file.write_text(json.dumps(prof_with_38), encoding="utf-8")
 
         translator = cli.build_translator(self.config, "off")
-        out_dir = self.tmp / "standard_out"
-        summary = cli.run([str(raw_file)], out_dir, self.scenario, translator, quiet=True, persona_mode="check")
-        self.assertTrue(summary["ready"])
-        # Multi-patient translated_bundle.json must NEVER be written; instead patients/<case>.json is written.
-        self.assertFalse((out_dir / "translated_bundle.json").exists())
-        self.assertTrue((out_dir / "patients" / "syn_0001.json").is_file())
+        clean_dir = self.tmp / "clean_translated"
+        rc = cli.main([
+            "--input", str(raw_file),
+            "--persona-mode", "check",
+            "--llm-mode", "off",
+            "--clean-dir", str(clean_dir),
+        ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(p.name for p in clean_dir.iterdir()), ["syn_0001.translated.json"])
 
-        doc = load_json(out_dir / "patients" / "syn_0001.json")
-        self.assertEqual(doc["schema"], "psci_patient_profile/1.0")
-        self.assertNotIn("cases", doc)
-        rep = doc["replacement"]
-        self.assertIn("## 3.1 Basic information (background for the role)", rep["patient_section3_markdown"])
-        self.assertIn("## 3.4 Impact on daily life (patient only)", rep["patient_section3_markdown"])
-        self.assertIn("## 3.8 Personal routines, experiences and interaction style (patient only)", rep["patient_section3_markdown"])
-        self.assertIn("- Everyday rhythm: Checks the wall calendar after breakfast. Takes a quiet rest after lunch.", rep["patient_section3_markdown"])
-        self.assertIn("- Recorded interval since the most recent stroke: 18 months.", rep["patient_section3_markdown"])
+        doc = load_json(clean_dir / "syn_0001.translated.json")
+        self.assertEqual(list(doc.keys()), EXPECTED_CLEAN_TRANSLATED_KEYS)
+        self.assertNotIn("salient_bottleneck_hints", doc["7_self_perception"])
+        self.assertEqual(
+            doc["8_personal_routines_and_style"]["everyday_rhythm"],
+            "Checks the wall calendar after breakfast. Takes a quiet rest after lunch.",
+        )
 
-        # Therapist Section 3 has Finalized Scenarios intro and shared 3.1-3.3 only.
-        self.assertIn("Clinical information available to the therapist.", rep["therapist_section3_markdown"])
-        self.assertIn("## 3.1 Basic information\n\n-", rep["therapist_section3_markdown"])
-        self.assertIn("## 3.3 Cognitive profile\n\n-", rep["therapist_section3_markdown"])
-        for private_heading in ("## 3.4", "## 3.5", "## 3.6", "## 3.7", "## 3.8", "[Patient Agenda]"):
-            self.assertNotIn(private_heading, rep["therapist_section3_markdown"])
-
+        # Splice directly from the clean translated JSON!
         spliced_p, spliced_t = bundle.splice_scenario_prompts(
-            FINALIZED_PATIENT_TEMPLATE, FINALIZED_THERAPIST_TEMPLATE, rep
+            FINALIZED_PATIENT_TEMPLATE, FINALIZED_THERAPIST_TEMPLATE, doc
         )
         self.assertNotIn("\r", spliced_p + spliced_t)
         self.assertNotIn("Old Placeholder", spliced_p + spliced_t)
         self.assertNotIn("Old placeholder agenda", spliced_p)
+        self.assertIn("## 3.1 Basic information (background for the role)", spliced_p)
+        self.assertIn("## 3.4 Impact on daily life (patient only)", spliced_p)
+        self.assertIn("## 3.8 Personal routines, experiences and interaction style (patient only)", spliced_p)
+        self.assertIn("- Everyday rhythm: Checks the wall calendar after breakfast. Takes a quiet rest after lunch.", spliced_p)
+        self.assertIn("- A familiar moment: Paused on the stairs when carrying laundry and decided to ask for a hand.", spliced_p)
+        self.assertIn("- Habitual outlook: Values keeping everyday routines tidy and unhurried.", spliced_p)
+        self.assertIn("- Interpersonal style: Warm and courteous, preferring one plain question at a time.", spliced_p)
+        self.assertIn("- Recorded interval since the most recent stroke: 18 months.", spliced_p)
+
+        # Therapist Section 3 has Finalized Scenarios intro and shared 3.1-3.3 only.
+        self.assertIn("Clinical information available to the therapist.", spliced_t)
+        self.assertIn("## 3.1 Basic information\n\n-", spliced_t)
+        self.assertIn("## 3.3 Cognitive profile\n\n-", spliced_t)
+        for private_heading in ("## 3.4", "## 3.5", "## 3.6", "## 3.7", "## 3.8", "[Patient Agenda]"):
+            self.assertNotIn(private_heading, spliced_t)
+
         # Non-profile sections (# 1, # 2, # 4 General rules, # 5) preserved intact
         self.assertEqual(spliced_p.split("# 3 Patient profile")[0], FINALIZED_PATIENT_TEMPLATE.split("# 3 Patient profile")[0])
         self.assertEqual(spliced_p.split("# 5 Session")[1], FINALIZED_PATIENT_TEMPLATE.split("# 5 Session")[1])
@@ -335,14 +366,15 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
         self.assertEqual(spliced_t.split("# 4 Therapist rules")[1], FINALIZED_THERAPIST_TEMPLATE.split("# 4 Therapist rules")[1])
         self.assertTrue(spliced_t.splitlines()[-1].startswith("This is our last session."))
 
+        rep = bundle.build_replacement_blocks(doc)
         manifest_hashes = bundle.compute_finalized_manifest_hashes(spliced_p, spliced_t)
         self.assertEqual(manifest_hashes["agenda_sha256"], rep["hashes"]["agenda_sha256"])
 
-        # Also test splicing when agenda is empty (""): removes old [Patient Agenda] cleanly without double blank gaps.
-        empty_rep = copy.deepcopy(rep)
-        empty_rep["patient_agenda_markdown"] = ""
+        # Splicing when patient_agenda.items is empty removes old [Patient Agenda] cleanly without double blank gaps.
+        no_ag_doc = copy.deepcopy(doc)
+        no_ag_doc["patient_agenda"]["items"] = []
         spliced_no_ag, _ = bundle.splice_scenario_prompts(
-            FINALIZED_PATIENT_TEMPLATE, FINALIZED_THERAPIST_TEMPLATE, empty_rep
+            FINALIZED_PATIENT_TEMPLATE, FINALIZED_THERAPIST_TEMPLATE, no_ag_doc
         )
         self.assertNotIn("[Patient Agenda]", spliced_no_ag)
         self.assertNotIn("\n\n\n", spliced_no_ag)
@@ -351,13 +383,12 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
             renderer.sha256_text(""),
         )
 
-    def test_multi_patient_patients_only_outputs_separate_files_and_rejects_single_file_out(self):
+    def test_multi_patient_clean_dir_outputs_only_translated_files_and_rejects_single_file_out(self):
         cases = test_fixtures.build_synthetic_profiles(3)
         raw_file = self.tmp / "three.json"
         raw_file.write_text(json.dumps({"profiles": cases}), encoding="utf-8")
         translator = cli.build_translator(self.config, "off")
 
-        # Attempting to pack 3 patients into a single --patient-out / --bundle-out file is rejected immediately.
         with self.assertRaisesRegex(TranslationError, "single patient"):
             cli.run(
                 [str(raw_file)],
@@ -382,22 +413,21 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
             patients_only=True,
         )
         self.assertTrue(summary["ready"])
-        self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["syn_0001.json", "syn_0002.json", "syn_0003.json"])
+        self.assertEqual(
+            sorted(p.name for p in out_dir.iterdir()),
+            ["syn_0001.translated.json", "syn_0002.translated.json", "syn_0003.translated.json"],
+        )
 
         for expected_id, expected_case in (("SYN-0001", "syn_0001"), ("SYN-0002", "syn_0002"), ("SYN-0003", "syn_0003")):
-            doc = load_json(out_dir / f"{expected_case}.json")
-            self.assertEqual(set(doc.keys()), EXPECTED_PATIENT_TOP_KEYS)
-            self.assertEqual(doc["schema"], "psci_patient_profile/1.0")
-            self.assertEqual(doc["profile_id"], expected_id)
-            self.assertEqual(doc["case_key"], expected_case)
-            self.assertNotIn("cases", doc)
-            self.assertIn("# 3 Patient profile", doc["replacement"]["patient_section3_markdown"])
+            doc = load_json(out_dir / f"{expected_case}.translated.json")
+            self.assertEqual(list(doc.keys()), EXPECTED_CLEAN_TRANSLATED_KEYS)
+            self.assertEqual(doc["id"], expected_id)
+            self.assertNotIn("salient_bottleneck_hints", doc["7_self_perception"])
+            for k38 in ("everyday_rhythm", "familiar_moment", "habitual_outlook", "interpersonal_style"):
+                self.assertTrue(doc["8_personal_routines_and_style"][k38].strip())
 
-    def test_patients_only_interrupted_llm_run_resumes_and_leaves_only_clean_patient_files(self):
+    def test_patients_only_interrupted_llm_run_resumes_and_leaves_only_clean_translated_files(self):
         cases = test_fixtures.build_synthetic_profiles(2)
-        for c in cases:
-            for k in SAMPLE_SLOTS:
-                set_path(c, k, "")
         raw_file = self.tmp / "two_llm.json"
         raw_file.write_text(json.dumps({"profiles": cases}), encoding="utf-8")
         out_dir = self.tmp / "resume_patients"
@@ -416,7 +446,6 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
             "Holding on to everyday independence without putting extra strain on family.",
         ]
 
-        # First run succeeds on case 1, then hits fatal HTTP 401 on case 2.
         mock1 = OpenAIStrictMockTransport([
             {k.rsplit(".", 1)[-1]: v for k, v in neutral_slots.items()},
             {"items": neutral_agenda},
@@ -430,9 +459,8 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
             )
         self.assertFalse(sum1["ready"])
         self.assertTrue((out_dir / "checkpoint.json").is_file())
-        self.assertFalse((out_dir / "syn_0001.json").exists())
+        self.assertFalse((out_dir / "syn_0001.translated.json").exists())
 
-        # Second run with --resume finishes case 2 without re-requesting case 1 and cleans up checkpoint/progress/lock!
         mock2 = OpenAIStrictMockTransport([
             {k.rsplit(".", 1)[-1]: v for k, v in neutral_slots.items()},
             {"items": neutral_agenda},
@@ -445,7 +473,148 @@ class TestPerPatientJsonAndSplicing(unittest.TestCase):
             )
         self.assertTrue(sum2["ready"])
         self.assertEqual(len(mock2.calls), 2)
-        self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["syn_0001.json", "syn_0002.json"])
+        self.assertEqual(
+            sorted(p.name for p in out_dir.iterdir()),
+            ["syn_0001.translated.json", "syn_0002.translated.json"],
+        )
+
+    def test_raw_stage1_profile_always_produces_mandatory_section38_in_local_and_llm_modes(self):
+        raw_stage1 = test_fixtures.build_synthetic_profiles(1)[0]
+        self.assertNotIn("persona_instantiation", raw_stage1)
+        self.assertNotIn("8_personal_routines_and_style", raw_stage1)
+        raw_file = self.tmp / "raw_stage1_no_38.json"
+        raw_file.write_text(json.dumps(raw_stage1), encoding="utf-8")
+
+        expected_38_labels = ["Everyday rhythm", "A familiar moment", "Habitual outlook", "Interpersonal style"]
+        sec38_md_heading = "## 3.8 Personal routines, experiences and interaction style (patient only)"
+        sec38_txt_heading = "## 3.8 Personal routines, experiences and interaction style (given only to you)"
+
+        # 1. --persona-mode local
+        local_dir = self.tmp / "mandatory38_local"
+        tr_local = cli.build_translator(self.config, "off")
+        sum_local = cli.run(
+            [str(raw_file)], local_dir, self.scenario, tr_local,
+            quiet=True, persona_mode="local", emit_instances=True,
+        )
+        self.assertTrue(sum_local["ready"])
+        self.assertEqual(sum_local["filled_locally"], 13)
+
+        # 2. --persona-mode llm (mocked OpenAI strict transport)
+        llm_dir = self.tmp / "mandatory38_llm"
+        mock = OpenAIStrictMockTransport([
+            {k.rsplit(".", 1)[-1]: v for k, v in SAMPLE_SLOTS.items()},
+            {"items": SAMPLE_AGENDA_ITEMS},
+        ])
+        with clean_llm_env(OPENAI_API_KEY="translator-openai-test-token"):
+            tr_llm = cli.build_translator(self.config, "auto", transport=mock)
+            sum_llm = cli.run(
+                [str(raw_file)], llm_dir, self.scenario, tr_llm,
+                quiet=True, persona_mode="llm", agenda_mode="llm", emit_instances=True,
+            )
+        self.assertTrue(sum_llm["ready"])
+        self.assertEqual(len(mock.calls), 2)
+
+        for label, folder in (("local", local_dir), ("llm", llm_dir)):
+            with self.subTest(mode=label):
+                tdoc = load_json(folder / "translated_profiles" / "syn_0001.translated.json")
+                self.assertEqual(list(tdoc.keys()), EXPECTED_CLEAN_TRANSLATED_KEYS)
+                self.assertNotIn("salient_bottleneck_hints", tdoc["7_self_perception"])
+                sec3 = load_json(folder / "section3" / "syn_0001.section3.json")
+                sec38 = next((s for s in sec3["sections"] if s["id"] == "3.8"), None)
+                self.assertIsNotNone(sec38)
+                self.assertEqual(sec38["audience"], "patient_only")
+                self.assertEqual(sec38["title"], "Personal routines, experiences and interaction style")
+                self.assertEqual([item["label"] for item in sec38["items"]], expected_38_labels)
+                for item in sec38["items"]:
+                    self.assertTrue(item["text"].strip())
+
+                rep = bundle.build_replacement_blocks(tdoc)
+                p_md = rep["patient_section3_markdown"]
+                t_md = rep["therapist_section3_markdown"]
+                self.assertEqual(p_md.count(sec38_md_heading), 1)
+                for item in sec38["items"]:
+                    self.assertIn(f"- {item['label']}: {item['text']}", p_md)
+                    self.assertNotIn(item["text"], t_md)
+                self.assertNotIn("3.8", t_md)
+
+                p_txt = (folder / "instances" / "syn_0001" / "patient.txt").read_text(encoding="utf-8")
+                t_txt = (folder / "instances" / "syn_0001" / "therapist.txt").read_text(encoding="utf-8")
+                self.assertEqual(p_txt.count(sec38_txt_heading), 1)
+                for item in sec38["items"]:
+                    self.assertIn(f"- {item['label']}: {item['text']}", p_txt)
+                    self.assertNotIn(item["text"], t_txt)
+                self.assertNotIn("## 3.8", t_txt)
+
+                spliced_p, spliced_t = bundle.splice_scenario_prompts(
+                    FINALIZED_PATIENT_TEMPLATE, FINALIZED_THERAPIST_TEMPLATE, tdoc
+                )
+                self.assertEqual(spliced_p.count(sec38_md_heading), 1)
+                self.assertNotIn("3.8", spliced_t)
+
+    def test_twelve_diverse_dag_profiles_pass_local_mode_with_mandatory_section38(self):
+        gen_script = WORKSPACE / "synthetic_profile_generator" / "synthetic.py"
+        raw_batch_path = self.tmp / "twelve_raw.json"
+        if gen_script.is_file() and gen_profiles.has_full_evidence_generator(gen_script):
+            import generate_and_translate as gat
+            quota_path = self.tmp / "quota_12.yaml"
+            quota_path.write_text(gat.quota_yaml(1, 20261215, "rehab_eligible"), encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, "-B", str(gen_script), "--mode", "quota", "--quota-file", str(quota_path),
+                 "--out", str(raw_batch_path)],
+                cwd=str(WORKSPACE), capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            raw_profiles = load_json(raw_batch_path)["profiles"]
+        else:
+            raw_profiles = test_fixtures.build_synthetic_profiles(12)
+            raw_batch_path.write_text(json.dumps({"profiles": raw_profiles}), encoding="utf-8")
+
+        self.assertEqual(len(raw_profiles), 12)
+        for rp in raw_profiles:
+            self.assertNotIn("persona_instantiation", rp)
+            self.assertNotIn("8_personal_routines_and_style", rp)
+
+        expected_38_labels = ["Everyday rhythm", "A familiar moment", "Habitual outlook", "Interpersonal style"]
+        sec38_md_heading = "## 3.8 Personal routines, experiences and interaction style (patient only)"
+
+        for backend_mode in ("stage2_exemplar_bank", "stdlib_fallback"):
+            with self.subTest(backend_mode=backend_mode):
+                out_dir = self.tmp / f"twelve_{backend_mode}"
+                translator = cli.build_translator(self.config, "off")
+                ctx = (
+                    patch.object(local_persona, "_backend", return_value=None)
+                    if backend_mode == "stdlib_fallback"
+                    else contextlib.nullcontext()
+                )
+                with ctx:
+                    summary = cli.run(
+                        [str(raw_batch_path)], out_dir, self.scenario, translator,
+                        quiet=True, persona_mode="local", patients_only=True,
+                    )
+                self.assertTrue(summary["ready"])
+                self.assertEqual(summary["profiles"], 12)
+                self.assertEqual(summary["missing_after"], 0)
+                self.assertEqual(summary["filled_locally"], 12 * 13)
+                written = sorted(out_dir.glob("*.translated.json"))
+                self.assertEqual(len(written), 12)
+                for pfile in written:
+                    tdoc = load_json(pfile)
+                    self.assertEqual(list(tdoc.keys()), EXPECTED_CLEAN_TRANSLATED_KEYS)
+                    self.assertNotIn("salient_bottleneck_hints", tdoc["7_self_perception"])
+                    self.assertIn(tdoc["stratum"]["stroke_severity"], ("mild", "moderate", "severe"))
+                    self.assertIn(tdoc["stratum"]["cognitive_status"], ("mild_vci", "major_vci"))
+                    self.assertIn(tdoc["stratum"]["phase"], ("subacute", "chronic"))
+                    rep = bundle.build_replacement_blocks(tdoc)
+                    sec3 = renderer.build_section3_json(tdoc, translator.routing)
+                    sec38 = next(s for s in sec3["sections"] if s["id"] == "3.8")
+                    self.assertEqual([i["label"] for i in sec38["items"]], expected_38_labels)
+                    p_md = rep["patient_section3_markdown"]
+                    t_md = rep["therapist_section3_markdown"]
+                    self.assertEqual(p_md.count(sec38_md_heading), 1)
+                    self.assertNotIn("3.8", t_md)
+                    for item in sec38["items"]:
+                        self.assertIn(f"- {item['label']}: {item['text']}", p_md)
+                        self.assertNotIn(item["text"], t_md)
 
 
 class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
@@ -460,6 +629,7 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
     def test_all_translator_schemas_pass_openai_strict_validation(self):
         routing = load_json(MODULE_DIR / "spec" / "field_routing.json")
         leaves = [k.rsplit(".", 1)[-1] for k in persona.slot_paths(routing)]
+        self.assertEqual(len(leaves), 13)
         persona_schema = {
             "type": "object",
             "properties": {k: {"type": "string"} for k in leaves},
@@ -488,7 +658,6 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
         cfg = cli.load_config()
         cfg["paths"]["env_files"] = [str(env_root), str(env_pt), str(env_sim)]
 
-        # 1. Only OPENROUTER_API_KEY in sim.env -> selects OpenRouter with minimax/qwen defaults.
         env_sim.write_text("OPENROUTER_API_KEY=translator-openrouter-test-token\n", encoding="utf-8")
         with clean_llm_env():
             prov, llm_cfg, key = cli.resolve_llm_config(cfg)
@@ -496,7 +665,6 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
             self.assertEqual(key, "translator-openrouter-test-token")
             self.assertEqual(llm_cfg["drafter_model"], "minimax/minimax-m4")
 
-        # 2. Add OPENAI_API_KEY + OPENAI_MODEL in root .env -> automatically prioritizes OpenAI.
         env_root.write_text("OPENAI_API_KEY=translator-openai-test-token\nOPENAI_MODEL=gpt-4o-2024-11-20\n", encoding="utf-8")
         with clean_llm_env():
             prov, llm_cfg, key = cli.resolve_llm_config(cfg)
@@ -506,7 +674,6 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
             self.assertEqual(llm_cfg["drafter_model"], "gpt-4o-2024-11-20")
             self.assertEqual(llm_cfg["verifier_model"], "gpt-4o-2024-11-20")
 
-            # Explicit --provider openrouter still selects OpenRouter when requested.
             prov_or, _, key_or = cli.resolve_llm_config(cfg, provider="openrouter")
             self.assertEqual(prov_or, "openrouter")
             self.assertEqual(key_or, "translator-openrouter-test-token")
@@ -530,7 +697,7 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
         prof["6_communication"]["turn_length"] = "extended_connected_turns"
         raw_file = self.tmp / "input.json"
         raw_file.write_text(json.dumps(prof), encoding="utf-8")
-        out_patient = self.tmp / "openai_e2e_syn_0001.json"
+        out_patient = self.tmp / "openai_e2e_syn_0001.translated.json"
 
         with clean_llm_env(OPENAI_API_KEY="translator-openai-test-token"):
             translator = cli.build_translator(cfg, "auto", transport=mock, dictionary_path=dict_copy)
@@ -554,11 +721,11 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
         saved_entry = load_json(dict_copy)["entries"]["6_communication.turn_length"]["extended_connected_turns"]
         self.assertEqual(saved_entry["source"], "openai_self_review")
         patient_doc = load_json(out_patient)
-        self.assertEqual(patient_doc["schema"], "psci_patient_profile/1.0")
-        self.assertNotIn("cases", patient_doc)
+        self.assertEqual(list(patient_doc.keys()), EXPECTED_CLEAN_TRANSLATED_KEYS)
+        self.assertNotIn("salient_bottleneck_hints", patient_doc["7_self_perception"])
 
 
-class TestMissingEvidenceBankAndOneClickTool(unittest.TestCase):
+class TestTwoFoldersStratificationAndOneClickTool(unittest.TestCase):
     def setUp(self):
         self.tmp_ctx = tempfile.TemporaryDirectory(prefix="pt_resilience_")
         self.addCleanup(self.tmp_ctx.cleanup)
@@ -576,7 +743,18 @@ class TestMissingEvidenceBankAndOneClickTool(unittest.TestCase):
         self.assertIn("No evidence_bank.yaml definition", defn["note"])
         self.assertEqual(EvidenceBank(None).params, {})
 
-    def test_generate_profiles_single_and_multi_patient_files_and_collision_safety(self):
+    def test_enrich_stratum_Populates_legacy_natural_profile(self):
+        legacy = test_fixtures.build_synthetic_profiles(1)[0]
+        legacy["stratum"] = {"cell": "natural", "locks": []}
+        enriched = enrich_stratum(legacy)
+        self.assertEqual(enriched["cell"], "moderate_stroke_mild_vci_chronic")
+        self.assertEqual(enriched["stroke_severity"], "moderate")
+        self.assertEqual(enriched["cognitive_status"], "mild_vci")
+        self.assertEqual(enriched["phase"], "chronic")
+        self.assertEqual(enriched["sampling_mode"], "natural")
+        self.assertEqual(enriched["locks"], [])
+
+    def test_generate_profiles_two_clean_folders_stratification_and_collision_safety(self):
         cfg_file = self.tmp / "cfg.json"
         cfg = cli.load_config()
         cfg["paths"]["env_files"] = []
@@ -594,77 +772,75 @@ class TestMissingEvidenceBankAndOneClickTool(unittest.TestCase):
         self.assertIn("OPENAI_API_KEY", err_buf.getvalue())
         self.assertFalse((self.tmp / "should_not_exist.json").exists())
 
-        # 2. Reject --out (single file) when --n > 1 so multiple patients can never be stuffed into one file!
+        # 2. Reject --out (single file) when --n > 1.
         with self.assertRaisesRegex(ValueError, "--out is for a single patient"):
             gen_profiles.generate_profiles(
                 n=3, seed=42, out=self.tmp / "bad_multi.json",
                 persona_mode="local", config_path=cfg_file, quiet=True,
             )
 
-        # 3. --n 1 into --out-dir: first run creates syn_0001.json; second run preserves syn_0001.json and creates syn_0001_seed*.json!
+        # 3. Repeated clicks into the SAME --out-dir create ONLY synthetic/ and translated/ and auto-advance syn_0001 -> syn_0002 -> syn_0003..0004!
         clicks_dir = self.tmp / "repeated_clicks"
         rc1, written1, sum1 = gen_profiles.generate_profiles(
             n=1, seed=20261215, out_dir=clicks_dir, persona_mode="local",
             config_path=cfg_file, quiet=True,
         )
         self.assertEqual(rc1, 0)
-        self.assertEqual(len(written1), 1)
-        self.assertEqual(written1[0], clicks_dir / "syn_0001.json")
         self.assertTrue(sum1["ready"])
-        doc1 = load_json(written1[0])
-        self.assertEqual(doc1["schema"], "psci_patient_profile/1.0")
-        self.assertEqual(doc1["profile_id"], "SYN-0001")
-        self.assertNotIn("cases", doc1)
-        self.assertIn("# 3 Patient profile", doc1["replacement"]["patient_section3_markdown"])
+        self.assertEqual(sorted(p.name for p in clicks_dir.iterdir()), ["synthetic", "translated"])
+        self.assertEqual(written1, [clicks_dir / "translated" / "syn_0001.translated.json"])
+        self.assertTrue((clicks_dir / "synthetic" / "syn_0001.json").is_file())
 
+        raw1 = load_json(clicks_dir / "synthetic" / "syn_0001.json")
+        tr1 = load_json(clicks_dir / "translated" / "syn_0001.translated.json")
+        self.assertEqual(raw1["id"], "SYN-0001")
+        self.assertEqual(tr1["id"], "SYN-0001")
+        self.assertEqual(list(tr1.keys()), EXPECTED_CLEAN_TRANSLATED_KEYS)
+        self.assertNotIn("salient_bottleneck_hints", tr1["7_self_perception"])
+        self.assertNotEqual(raw1["stratum"]["cell"], "natural")
+        self.assertIn(raw1["stratum"]["stroke_severity"], ("mild", "moderate", "severe"))
+        self.assertIn(raw1["stratum"]["cognitive_status"], ("mild_vci", "major_vci"))
+        self.assertIn(raw1["stratum"]["phase"], ("subacute", "chronic"))
+        if gen_profiles.has_full_evidence_generator():
+            self.assertEqual(len(raw1["stratum"]["locks"]), 3)
+            self.assertEqual(tr1["stratum"], raw1["stratum"])
+
+        # Second click (--n 1) -> accumulates syn_0002 without overwriting syn_0001 or adding extra folders!
         rc2, written2, _ = one_bundle.generate_bundle(
             n=1, seed=20261216, out_dir=clicks_dir, persona_mode="local",
             config_path=cfg_file, quiet=True,
         )
         self.assertEqual(rc2, 0)
-        self.assertEqual(len(written2), 1)
-        self.assertNotEqual(written2[0], written1[0])
-        self.assertTrue(written2[0].name.startswith("syn_0001_seed20261216_"))
-        self.assertTrue(written1[0].is_file())
-        self.assertTrue(written2[0].is_file())
+        self.assertEqual(written2, [clicks_dir / "translated" / "syn_0002.translated.json"])
+        self.assertEqual(sorted(p.name for p in clicks_dir.iterdir()), ["synthetic", "translated"])
 
-        # 4. --n 3 into an explicit empty --out-dir produces ONLY syn_0001.json, syn_0002.json, syn_0003.json!
-        batch3_dir = self.tmp / "clean_batch_3"
-        rc3, written3, sum3 = gen_profiles.generate_profiles(
-            n=3, seed=20261215, out_dir=batch3_dir, persona_mode="local",
-            where=["stroke.phase=chronic"], config_path=cfg_file, quiet=True,
+        # Third click (--n 2 with explicit --stratum mild_stroke_major_vci) -> accumulates syn_0003 and syn_0004!
+        rc3, written3, _ = gen_profiles.generate_profiles(
+            n=2, seed=77, out_dir=clicks_dir, stratum="mild_stroke_major_vci",
+            persona_mode="local", config_path=cfg_file, quiet=True,
         )
         self.assertEqual(rc3, 0)
-        self.assertTrue(sum3["ready"])
-        self.assertEqual([p.name for p in written3], ["syn_0001.json", "syn_0002.json", "syn_0003.json"])
-        self.assertEqual(sorted(p.name for p in batch3_dir.iterdir()), ["syn_0001.json", "syn_0002.json", "syn_0003.json"])
-        for idx, pfile in enumerate(written3, 1):
-            pdoc = load_json(pfile)
-            self.assertEqual(set(pdoc.keys()), EXPECTED_PATIENT_TOP_KEYS)
-            self.assertEqual(pdoc["schema"], "psci_patient_profile/1.0")
-            self.assertEqual(pdoc["profile_id"], f"SYN-000{idx}")
-            self.assertEqual(pdoc["case_key"], f"syn_000{idx}")
-            self.assertNotIn("cases", pdoc)
-            self.assertEqual(pdoc["raw_profile"]["2_stroke_severity_course"]["phase"], "chronic")
-            spliced_p, spliced_t = bundle.splice_scenario_prompts(
-                FINALIZED_PATIENT_TEMPLATE, FINALIZED_THERAPIST_TEMPLATE, pdoc["replacement"]
-            )
-            self.assertIn(f"Case SYN-000{idx}", spliced_p)
-            self.assertIn(f"Case SYN-000{idx}", spliced_t)
-
-        # 5. --n 2 into a NON-EMPTY --out-dir creates batch_<stamp>_seed<seed>/ containing ONLY syn_0001.json, syn_0002.json!
-        rc_sub, written_sub, _ = gen_profiles.generate_profiles(
-            n=2, seed=77, out_dir=clicks_dir, persona_mode="local",
-            config_path=cfg_file, quiet=True,
+        self.assertEqual(
+            [p.name for p in written3],
+            ["syn_0003.translated.json", "syn_0004.translated.json"],
         )
-        self.assertEqual(rc_sub, 0)
-        self.assertEqual([p.name for p in written_sub], ["syn_0001.json", "syn_0002.json"])
-        sub_folder = written_sub[0].parent
-        self.assertEqual(sub_folder.parent, clicks_dir)
-        self.assertTrue(sub_folder.name.startswith("batch_"))
-        self.assertEqual(sorted(p.name for p in sub_folder.iterdir()), ["syn_0001.json", "syn_0002.json"])
+        self.assertEqual(sorted(p.name for p in clicks_dir.iterdir()), ["synthetic", "translated"])
+        self.assertEqual(
+            sorted(p.name for p in (clicks_dir / "synthetic").iterdir()),
+            ["syn_0001.json", "syn_0002.json", "syn_0003.json", "syn_0004.json"],
+        )
+        self.assertEqual(
+            sorted(p.name for p in (clicks_dir / "translated").iterdir()),
+            ["syn_0001.translated.json", "syn_0002.translated.json", "syn_0003.translated.json", "syn_0004.translated.json"],
+        )
+        if gen_profiles.has_full_evidence_generator():
+            for name in ("syn_0003.translated.json", "syn_0004.translated.json"):
+                td = load_json(clicks_dir / "translated" / name)
+                self.assertEqual(td["stratum"]["stroke_severity"], "mild")
+                self.assertEqual(td["stratum"]["cognitive_status"], "major_vci")
+                self.assertTrue(td["stratum"]["cell"].startswith("mild_stroke_major_vci_"))
 
-        # 6. Online dual-LLM mode with mock OpenAI transport produces 1 clean JSON file per patient.
+        # 4. Online dual-LLM mode into --out-dir creates ONLY synthetic/syn_0001.json and translated/syn_0001.translated.json!
         neutral_slots = {
             **SAMPLE_SLOTS,
             "4_daily_life_func.mobility_and_social_change":
@@ -678,25 +854,30 @@ class TestMissingEvidenceBankAndOneClickTool(unittest.TestCase):
             "Keeping steady energy through the afternoon by pacing morning routines.",
             "Holding on to everyday independence without putting extra strain on family.",
         ]
-        llm_out = self.tmp / "llm_syn_0001.json"
+        llm_dir = self.tmp / "llm_two_folders"
         mock = OpenAIStrictMockTransport([
             {k.rsplit(".", 1)[-1]: v for k, v in neutral_slots.items()},
             {"items": neutral_agenda},
         ])
         with clean_llm_env(OPENAI_API_KEY="translator-openai-test-token"):
             rc_llm, written_llm, summary_llm = gen_profiles.generate_profiles(
-                n=1, seed=20261215, out=llm_out, persona_mode="llm", agenda_mode="llm",
+                n=1, seed=20261215, out_dir=llm_dir, persona_mode="llm", agenda_mode="llm",
                 patients_only=True, config_path=cfg_file, transport=mock, quiet=True,
             )
         self.assertEqual(rc_llm, 0)
-        self.assertEqual(written_llm, [llm_out])
-        self.assertTrue(llm_out.is_file())
+        self.assertEqual(sorted(p.name for p in llm_dir.iterdir()), ["synthetic", "translated"])
+        self.assertEqual(written_llm, [llm_dir / "translated" / "syn_0001.translated.json"])
+        self.assertTrue((llm_dir / "synthetic" / "syn_0001.json").is_file())
         self.assertEqual(summary_llm["api_calls"], 2)
-        llm_doc = load_json(llm_out)
-        self.assertEqual(llm_doc["schema"], "psci_patient_profile/1.0")
-        self.assertEqual(llm_doc["provider"], "openai")
+        llm_doc = load_json(written_llm[0])
+        self.assertEqual(list(llm_doc.keys()), EXPECTED_CLEAN_TRANSLATED_KEYS)
+        self.assertNotIn("salient_bottleneck_hints", llm_doc["7_self_perception"])
         self.assertEqual(llm_doc["patient_agenda"]["items"], neutral_agenda)
-        self.assertNotIn("cases", llm_doc)
+        spliced_p, spliced_t = bundle.splice_scenario_prompts(
+            FINALIZED_PATIENT_TEMPLATE, FINALIZED_THERAPIST_TEMPLATE, llm_doc
+        )
+        self.assertIn("## 3.8 Personal routines, experiences and interaction style (patient only)", spliced_p)
+        self.assertNotIn("3.8", spliced_t)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,8 @@ from pathlib import Path
 
 from . import persona
 from .llm_reviewer import LLMError
-from .translator import TranslationError, case_content, get_path, load_json
+from .translator import (SECTION8_KEY, TranslationError, case_content,
+                         extract_section8_block, get_path, load_json)
 
 SCHEMA = "patient_agendas/1"
 MAX_ITEMS = 5
@@ -183,10 +184,22 @@ def _personalise(profile: dict, goal: str, worry: str) -> tuple[str, str]:
 
 def _additional_priorities(profile: dict):
     """Only explicit preferences. A routine or impairment alone is not a wish."""
-    for path in (GOAL, WORRY, "7_self_perception.own_words_main_complaint",
-                 OUTINGS, STRATEGIES, "5_emotion_associated.personality_or_behaviour_change",
-                 "1_basic_info.pre_stroke_work_and_roles", "persona_instantiation.habitual_mindset"):
-        value = get_path(profile, path)
+    sec8 = extract_section8_block(profile)
+    sources = (
+        (GOAL, get_path(profile, GOAL)),
+        (WORRY, get_path(profile, WORRY)),
+        ("7_self_perception.own_words_main_complaint", get_path(profile, "7_self_perception.own_words_main_complaint")),
+        (OUTINGS, get_path(profile, OUTINGS)),
+        (STRATEGIES, get_path(profile, STRATEGIES)),
+        ("5_emotion_associated.personality_or_behaviour_change", get_path(profile, "5_emotion_associated.personality_or_behaviour_change")),
+        ("1_basic_info.pre_stroke_work_and_roles", get_path(profile, "1_basic_info.pre_stroke_work_and_roles")),
+        (f"{SECTION8_KEY}.habitual_outlook", sec8.get("habitual_outlook")),
+        (f"{SECTION8_KEY}.everyday_rhythm", sec8.get("everyday_rhythm")),
+        (f"{SECTION8_KEY}.familiar_moment", sec8.get("familiar_moment")),
+        (f"{SECTION8_KEY}.interpersonal_style", sec8.get("interpersonal_style")),
+    )
+    for path, raw_val in sources:
+        value = persona.normalize_slot_value(path, raw_val)
         if not isinstance(value, str):
             continue
         sentences = re.split(r"(?<=[.!?])\s+", value.strip())
@@ -259,12 +272,14 @@ treatment advice or lesson objectives. Omit bullets and headings. Return only a 
 
 
 def generate(profile, translator, report, notify) -> list[str]:
-    """Explicit online mode only. Send the nine synthetic narrative fields, never the full record."""
+    """Explicit online mode only. Send the thirteen synthetic narrative fields, never the full record."""
     reviewer = translator.reviewer
     if translator.llm_mode != "auto" or reviewer is None:
         raise TranslationError("--agenda-mode llm requires --llm-mode auto")
     client = reviewer.client
-    fields = {k.rsplit(".", 1)[-1]: get_path(profile, k) for k in persona.slot_paths(translator.routing)}
+    projected = case_content(profile, strip_hints=True, include_agenda=False)
+    fields = {k.rsplit(".", 1)[-1]: persona.normalize_slot_value(k, get_path(projected, k))
+              for k in persona.slot_paths(translator.routing)}
     request = {"narratives": fields}
     schema = {"type": "object", "required": ["items"], "additionalProperties": False,
               "properties": {"items": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_ITEMS}}}
@@ -298,8 +313,8 @@ def generate(profile, translator, report, notify) -> list[str]:
 
 
 def basis_hash(profile: dict) -> str:
-    """Bind a reviewed agenda to the raw case INCLUDING the completed narrative."""
-    data = json.dumps(case_content(profile), sort_keys=True, ensure_ascii=False)
+    """Bind a reviewed agenda to the raw case INCLUDING all thirteen completed narratives."""
+    data = json.dumps(case_content(profile, strip_hints=True, include_agenda=False), sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 

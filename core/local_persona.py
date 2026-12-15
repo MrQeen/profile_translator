@@ -1,11 +1,13 @@
-"""Adapt the sibling generator's offline Stage 2 template to the nine narrative fields."""
+"""Adapt the sibling generator's offline Stage 2 template to the thirteen narrative fields."""
 from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+import re
 import sys
 
-from .translator import TranslationError, get_path
+from .translator import (LEGACY_PERSONA_PATH_MAP, SECTION8_KEY, TranslationError,
+                         extract_section8_block, get_path)
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 
@@ -29,8 +31,10 @@ def _stdlib_fallback_candidates(profile: dict, missing_paths: list[str]) -> dict
     """Deterministic, pure-stdlib third-person narrative fallback for the public demo generator."""
     b1 = profile.get("1_basic_info", {})
     s2 = profile.get("2_stroke_severity_course", {})
+    c3 = profile.get("3_cognition", {})
     d4 = profile.get("4_daily_life_func", {})
     e5 = profile.get("5_emotion_associated", {})
+    m6 = profile.get("6_communication", {})
     p7 = profile.get("7_self_perception", {})
 
     female = b1.get("sex") == "female"
@@ -106,6 +110,85 @@ def _stdlib_fallback_candidates(profile: dict, missing_paths: list[str]) -> dict
     goal = f"{Subj} wants to keep up a simple, manageable daily routine at home without feeling rushed."
     strategies = f"{Subj} keeps important dates written in one visible place and paces {refl} during busy mornings."
 
+    rtw = d4.get("rtw_readiness")
+    if assist == "dependent_physical":
+        day_part = (
+            f"{Subj} starts the morning with assisted self-care and breakfast at home, spending most of the day "
+            f"in a comfortable chair by the television or window."
+        )
+    elif rtw in ("ready_or_returned", "ready_with_adjustments"):
+        day_part = (
+            f"{Subj} starts early on weekdays to handle important tasks while focus is sharpest and keeps evenings "
+            f"quiet at home."
+        )
+    else:
+        day_part = (
+            f"{Subj} wakes early for breakfast and light flat routines in the morning, keeping the warmer afternoon "
+            f"hours quiet indoors."
+        )
+    sleep_dist = e5.get("sleep_disturbance")
+    if sleep_dist == "present":
+        rest_part = f"{Subj} often wakes during the night and takes a short afternoon rest after lunch."
+    elif fatigue in ("mild", "marked"):
+        rest_part = f"{Subj} rests after lunch when concentration slows and settles down at a regular bedtime."
+    else:
+        rest_part = f"{Subj} keeps a steady unhurried pace through the afternoon and winds down at a regular bedtime."
+    daily_routine = f"{day_part} {rest_part}"
+
+    iadls = d4.get("cognitive_iadls") or {}
+    if m6.get("aphasia") in ("mild", "moderate", "severe"):
+        anchor = (
+            f"Last week at the dining table {subj} knew what {subj} wanted to explain about a household errand, "
+            f"paused when the key word stalled, and took a quiet moment before trying again."
+        )
+    elif iadls.get("medication") in ("done_by_others", "needs_reminders"):
+        anchor = (
+            f"Earlier this week {subj} paused over the morning pill organiser to check whether a tablet had already "
+            f"been taken and cross-checked the wall calendar before breakfast."
+        )
+    elif iadls.get("money") in ("done_by_others", "needs_reminders"):
+        anchor = (
+            f"A few days ago {subj} re-read a household utility bill twice at the table to be sure of the figures "
+            f"before setting it aside to review calmly."
+        )
+    else:
+        anchor = (
+            f"Last week {subj} misplaced reading glasses at home during a busy morning, paused to retrace each room "
+            f"calmly, and found them beside the kettle."
+        )
+
+    if awareness == "underestimates":
+        mindset = (
+            f"{Subj} prefers sticking to familiar pre-illness habits and dislikes feeling hovered over during "
+            f"ordinary routines at home."
+        )
+    elif fatigue == "marked":
+        mindset = (
+            f"{Subj} likes finishing morning tasks in one tidy stretch and is still getting used to pausing before "
+            f"tiredness builds up."
+        )
+    else:
+        mindset = (
+            f"{Subj} values keeping everyday home life orderly, practical and self-reliant without troubling others "
+            f"unnecessarily."
+        )
+
+    if m6.get("turn_length") == "mostly_short" or c3.get("overall_vci") == "major_vci":
+        style = (
+            f"{Subj} gives brief, plain answers to broad questions and opens up more easily when asked one concrete "
+            f"everyday question at a time."
+        )
+    elif e5.get("anxiety") not in (None, "none") or awareness == "over_worried":
+        style = (
+            f"{Subj} is courteous yet slightly self-conscious when a detail slips, warming up when the pace stays "
+            f"calm and unhurried."
+        )
+    else:
+        style = (
+            f"{Subj} speaks plainly and politely without wanting to trouble others, sharing practical details when "
+            f"asked directly."
+        )
+
     generated = {
         "1_basic_info.pre_stroke_work_and_roles": work,
         "2_stroke_severity_course.residual_physical_problems": phys,
@@ -116,8 +199,16 @@ def _stdlib_fallback_candidates(profile: dict, missing_paths: list[str]) -> dict
         "7_self_perception.biggest_worry": worry,
         "7_self_perception.rehab_goal": goal,
         "7_self_perception.strategies_in_use": strategies,
+        f"{SECTION8_KEY}.everyday_rhythm": daily_routine,
+        f"{SECTION8_KEY}.familiar_moment": anchor,
+        f"{SECTION8_KEY}.habitual_outlook": mindset,
+        f"{SECTION8_KEY}.interpersonal_style": style,
     }
-    return {path: generated[path] for path in missing_paths if path in generated}
+    return {
+        path: generated[LEGACY_PERSONA_PATH_MAP.get(path, path)]
+        for path in missing_paths
+        if LEGACY_PERSONA_PATH_MAP.get(path, path) in generated
+    }
 
 
 # The generator supplies direct speech. In Section 3 the patient's perspective
@@ -184,4 +275,16 @@ def fill_candidates(profile: dict, missing_paths: list[str]) -> dict[str, str]:
         raise TranslationError("Stage 2 could not build a consistent template. Check the raw generator fields.") from exc
     if issues:
         raise TranslationError("Local template failed generator checks: " + ", ".join(v.rule for v in issues))
-    return {path: get_path(candidate, path) for path in missing_paths}
+    pi = candidate.get("persona_instantiation")
+    if isinstance(pi, dict) and isinstance(pi.get("daily_routine_and_habits"), list):
+        pi["daily_routine_and_habits"] = [
+            re.sub(r"\s+", " ", h).strip() if isinstance(h, str) else h
+            for h in pi["daily_routine_and_habits"]
+        ]
+    candidate[SECTION8_KEY] = extract_section8_block(candidate)
+    out = {}
+    for path in missing_paths:
+        canonical = LEGACY_PERSONA_PATH_MAP.get(path, path)
+        val = get_path(candidate, canonical)
+        out[path] = re.sub(r"\s+", " ", val).strip() if isinstance(val, str) else val
+    return out

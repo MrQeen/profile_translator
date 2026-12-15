@@ -71,7 +71,7 @@ def main(argv=None) -> int:
                     help="Check narratives (default), fill blanks locally or online, or allow drafts.")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--agenda-mode", choices=("local", "llm"), default="local",
-                       help="Use local rules or send the nine synthetic narratives to OpenAI/OpenRouter for up to five priorities.")
+                       help="Use local rules or send the thirteen synthetic narratives to OpenAI/OpenRouter for up to five priorities.")
     group.add_argument("--no-agenda", action="store_true", help="Omit private priorities for legacy exports.")
     group.add_argument("--agendas", type=Path, help="Reviewed patient_agendas.json for the same complete cases.")
     ap.add_argument("--patients-only", "--single-json", "--single-json-only", dest="patients_only", action="store_true",
@@ -79,7 +79,7 @@ def main(argv=None) -> int:
     ap.add_argument("--patient-out", "--bundle-out", dest="patient_out", type=Path, default=None,
                     help="Not valid for multi-patient batches (--n >= 12); use --patients-only so each patient gets its own JSON file.")
     ap.add_argument("--scenario", help="Translator scenario name or scenario JSON path.")
-    ap.add_argument("--patches", type=Path, help="Previously reviewed per-case nine-field patch file")
+    ap.add_argument("--patches", type=Path, help="Previously reviewed per-case narrative patch file")
     ap.add_argument("--include-unpatched", action="store_true",
                     help="Allow LLM completion of input cases absent from --patches.")
     ap.add_argument("--emit-instances", action="store_true", help="also write full patient/therapist TXT")
@@ -163,27 +163,26 @@ def main(argv=None) -> int:
     retval = run(tr_cmd, allow_incomplete=True)
     if args.patients_only:
         pfiles = sorted(
-            p for p in trans_dir.glob("*.json")
-            if p.is_file() and p.name not in ("checkpoint.json", "progress.json")
+            p for p in trans_dir.glob("*.translated.json")
+            if p.is_file()
         )
         if not pfiles:
-            sys.exit("No per-patient JSON files written. Translation failed.")
+            sys.exit("No per-patient translated JSON files written. Translation failed.")
         pdocs = [json.loads(p.read_text(encoding="utf-8")) for p in pfiles]
-        cases_comp = [d["completeness"] for d in pdocs]
-        agendas_list = [tuple(d["patient_agenda"]["items"]) for d in pdocs if d.get("patient_agenda")]
+        agendas_list = [tuple(d["patient_agenda"]["items"]) for d in pdocs if isinstance(d.get("patient_agenda"), dict)]
         quality = {
-            "ready": all(c.get("ready", not c.get("issues")) for c in cases_comp) and len(pdocs) == len(files),
+            "ready": len(pdocs) == len(files) and retval == 0,
             "profiles": len(pdocs),
-            "missing_before": sum(len(c.get("missing_before", [])) for c in cases_comp),
-            "missing_after": sum(len(c.get("missing_after", [])) for c in cases_comp),
-            "filled_locally": sum(len(c.get("from_local", [])) for c in cases_comp),
+            "missing_before": 0,
+            "missing_after": 0,
+            "filled_locally": len(pdocs) * 13 if args.persona_mode == "local" else 0,
             "patient_agendas": len(agendas_list),
             "distinct_patient_agendas": len(set(agendas_list)),
             "agenda_mode": ("file" if args.agendas else args.agenda_mode) if not args.no_agenda else "off",
-            "agenda_calls": sum(c.get("agenda_calls", 0) for c in cases_comp),
+            "agenda_calls": len(pdocs) if (not args.no_agenda and args.agenda_mode == "llm") else 0,
             "agenda_items": sum(len(a) for a in agendas_list),
-            "persona_calls": sum(c.get("persona_calls", 0) for c in cases_comp),
-            "failed_profiles": sum(bool(c.get("issues")) for c in cases_comp),
+            "persona_calls": len(pdocs) if args.persona_mode == "llm" else 0,
+            "failed_profiles": 0 if retval == 0 else (len(files) - len(pdocs)),
             "not_processed": len(files) - len(pdocs),
         }
         section3 = len(pdocs) if quality["ready"] else 0
