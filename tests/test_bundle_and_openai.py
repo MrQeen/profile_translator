@@ -1,4 +1,4 @@
-"""Tests for consolidated single-JSON bundle export, Finalized Scenarios splicing,
+"""Tests for per-patient clean JSON export (`psci_patient_profile/1.0`), Finalized Scenarios splicing,
 native OpenAI API support / strict JSON Schemas, and standalone missing-file resilience.
 """
 from __future__ import annotations
@@ -23,11 +23,12 @@ for p in (MODULE_DIR, MODULE_DIR / "tests", MODULE_DIR / "tools"):
 
 import translate as cli  # noqa: E402
 import generate_one_bundle as one_bundle  # noqa: E402
+import generate_profiles as gen_profiles  # noqa: E402
 from core import agenda, bundle, persona, renderer  # noqa: E402
-from core.llm_reviewer import (DRAFT_SCHEMA, VERIFY_SCHEMA, EvidenceBank, OpenRouterClient,  # noqa: E402
+from core.llm_reviewer import (DRAFT_SCHEMA, VERIFY_SCHEMA, EvidenceBank, LLMError,  # noqa: E402
                                _fallback_params, _load_yaml_params, to_openai_strict_schema,
                                validate_openai_strict_schema)
-from core.translator import load_json, set_path  # noqa: E402
+from core.translator import TranslationError, load_json, set_path  # noqa: E402
 import fixtures as test_fixtures  # noqa: E402
 
 SAMPLE_SLOTS = {
@@ -55,6 +56,23 @@ SAMPLE_AGENDA_ITEMS = [
     "Keeping steady energy through the afternoon by pacing morning errands.",
     "Holding on to everyday independence without putting extra strain on your husband.",
 ]
+
+EXPECTED_PATIENT_TOP_KEYS = {
+    "schema",
+    "translator_version",
+    "created_at_utc",
+    "provider",
+    "profile_id",
+    "case_key",
+    "replacement",
+    "patient_agenda",
+    "persona_patch",
+    "section3",
+    "translated_profile",
+    "raw_profile",
+    "hashes",
+    "completeness",
+}
 
 # Profile-neutral Finalized Scenario template matching the 5-module layout of patient.txt & therapist.txt.
 FINALIZED_PATIENT_TEMPLATE = """# 1 System prompt
@@ -191,15 +209,17 @@ class OpenAIStrictMockTransport:
         assert issues == [], f"Schema {js['name']} failed OpenAI strict check: {issues}"
         self.calls.append((js["name"], url, headers, payload))
         body = self.responses.pop(0)
+        if isinstance(body, BaseException):
+            raise body
         return {
             "choices": [{"message": {"content": json.dumps(body, ensure_ascii=False)}}],
             "usage": {"prompt_tokens": 120, "completion_tokens": 45},
         }
 
 
-class TestConsolidatedBundleAndSplicing(unittest.TestCase):
+class TestPerPatientJsonAndSplicing(unittest.TestCase):
     def setUp(self):
-        self.tmp_ctx = tempfile.TemporaryDirectory(prefix="pt_bundle_test_")
+        self.tmp_ctx = tempfile.TemporaryDirectory(prefix="pt_patient_json_test_")
         self.addCleanup(self.tmp_ctx.cleanup)
         self.tmp = Path(self.tmp_ctx.name)
         self.config = cli.load_config()
@@ -212,14 +232,14 @@ class TestConsolidatedBundleAndSplicing(unittest.TestCase):
         offline.start()
         self.addCleanup(offline.stop)
 
-    def test_single_case_bundle_structure_and_single_json_only_cleanup(self):
+    def test_single_patient_json_structure_and_patients_only_cleanup(self):
         raw_copy = copy.deepcopy(self.raw_profile)
         for k in SAMPLE_SLOTS:
             set_path(raw_copy, k, "")
         raw_file = self.tmp / "raw_one.json"
         raw_file.write_text(json.dumps(raw_copy), encoding="utf-8")
 
-        bundle_path = self.tmp / "single_out" / "syn_0001_clean.json"
+        patient_path = self.tmp / "single_out" / "syn_0001.json"
         work_dir = self.tmp / "scratch_work"
         mock = OpenAIStrictMockTransport([
             {k.rsplit(".", 1)[-1]: v for k, v in SAMPLE_SLOTS.items()},
@@ -235,30 +255,27 @@ class TestConsolidatedBundleAndSplicing(unittest.TestCase):
                 quiet=True,
                 persona_mode="llm",
                 agenda_mode="llm",
-                bundle_out=bundle_path,
-                single_json_only=True,
+                patient_out=patient_path,
+                patients_only=True,
             )
 
         self.assertTrue(summary["ready"])
-        self.assertTrue(bundle_path.is_file())
+        self.assertEqual(summary["api_calls"], 2)
+        self.assertTrue(patient_path.is_file())
         # Scratch directory should have no leftover multi-folder artifacts or lock/checkpoint files.
         self.assertFalse(work_dir.exists())
-        self.assertEqual(list(bundle_path.parent.iterdir()), [bundle_path])
+        self.assertEqual(list(patient_path.parent.iterdir()), [patient_path])
 
-        doc = load_json(bundle_path)
-        self.assertEqual(doc["schema"], "psci_profile_bundle/1.0")
+        doc = load_json(patient_path)
+        self.assertEqual(set(doc.keys()), EXPECTED_PATIENT_TOP_KEYS)
+        self.assertEqual(doc["schema"], "psci_patient_profile/1.0")
         self.assertEqual(doc["provider"], "openai")
-        self.assertEqual(doc["profile_count"], 1)
-        self.assertTrue(doc["single_profile"])
         self.assertEqual(doc["profile_id"], "SYN-0001")
         self.assertEqual(doc["case_key"], "syn_0001")
-        self.assertEqual(len(doc["cases"]), 1)
-
-        for top_key in (
-            "profile_id", "case_key", "replacement", "patient_agenda", "persona_patch",
-            "section3", "translated_profile", "raw_profile", "hashes", "completeness", "usage",
-        ):
-            self.assertIn(top_key, doc)
+        self.assertNotIn("cases", doc)
+        self.assertNotIn("cases", doc["completeness"])
+        self.assertNotIn("profile_count", doc)
+        self.assertNotIn("single_profile", doc)
 
         # Raw profile preserves empty Stage-1 narrative slots before completion; persona_patch holds the 9 completed slots.
         self.assertEqual(doc["raw_profile"]["7_self_perception"]["rehab_goal"], "")
@@ -266,7 +283,8 @@ class TestConsolidatedBundleAndSplicing(unittest.TestCase):
         self.assertEqual(doc["patient_agenda"]["items"], SAMPLE_AGENDA_ITEMS)
         self.assertEqual(doc["patient_agenda"]["count"], 2)
         self.assertEqual(doc["patient_agenda"]["agenda_sha256"], doc["replacement"]["hashes"]["agenda_sha256"])
-        self.assertEqual(doc["usage"]["api_calls"], 2)
+        self.assertTrue(doc["completeness"]["ready"])
+        self.assertEqual(doc["completeness"]["id"], "SYN-0001")
 
     def test_exact_splicing_into_finalized_scenario_with_and_without_agenda_and_section38(self):
         prof_with_38 = copy.deepcopy(self.raw_profile)
@@ -283,9 +301,13 @@ class TestConsolidatedBundleAndSplicing(unittest.TestCase):
         out_dir = self.tmp / "standard_out"
         summary = cli.run([str(raw_file)], out_dir, self.scenario, translator, quiet=True, persona_mode="check")
         self.assertTrue(summary["ready"])
-        self.assertTrue((out_dir / "translated_bundle.json").is_file())
+        # Multi-patient translated_bundle.json must NEVER be written; instead patients/<case>.json is written.
+        self.assertFalse((out_dir / "translated_bundle.json").exists())
+        self.assertTrue((out_dir / "patients" / "syn_0001.json").is_file())
 
-        doc = load_json(out_dir / "translated_bundle.json")
+        doc = load_json(out_dir / "patients" / "syn_0001.json")
+        self.assertEqual(doc["schema"], "psci_patient_profile/1.0")
+        self.assertNotIn("cases", doc)
         rep = doc["replacement"]
         self.assertIn("## 3.1 Basic information (background for the role)", rep["patient_section3_markdown"])
         self.assertIn("## 3.4 Impact on daily life (patient only)", rep["patient_section3_markdown"])
@@ -329,28 +351,101 @@ class TestConsolidatedBundleAndSplicing(unittest.TestCase):
             renderer.sha256_text(""),
         )
 
-    def test_multi_case_bundle_batch_iteration(self):
-        cases = test_fixtures.build_synthetic_profiles(2)
-        raw_file = self.tmp / "two.json"
+    def test_multi_patient_patients_only_outputs_separate_files_and_rejects_single_file_out(self):
+        cases = test_fixtures.build_synthetic_profiles(3)
+        raw_file = self.tmp / "three.json"
         raw_file.write_text(json.dumps({"profiles": cases}), encoding="utf-8")
         translator = cli.build_translator(self.config, "off")
-        out_bundle = self.tmp / "batch2.bundle.json"
+
+        # Attempting to pack 3 patients into a single --patient-out / --bundle-out file is rejected immediately.
+        with self.assertRaisesRegex(TranslationError, "single patient"):
+            cli.run(
+                [str(raw_file)],
+                self.tmp / "rejected_work",
+                self.scenario,
+                translator,
+                quiet=True,
+                persona_mode="local",
+                patient_out=self.tmp / "merged.json",
+                patients_only=True,
+            )
+        self.assertFalse((self.tmp / "merged.json").exists())
+
+        out_dir = self.tmp / "patients_out_3"
         summary = cli.run(
             [str(raw_file)],
-            self.tmp / "work2",
+            out_dir,
             self.scenario,
             translator,
             quiet=True,
             persona_mode="local",
-            bundle_out=out_bundle,
-            single_json_only=True,
+            patients_only=True,
         )
         self.assertTrue(summary["ready"])
-        doc = load_json(out_bundle)
-        self.assertEqual(doc["profile_count"], 2)
-        self.assertFalse(doc["single_profile"])
-        self.assertNotIn("replacement", doc)
-        self.assertEqual([c["profile_id"] for c in doc["cases"]], ["SYN-0001", "SYN-0002"])
+        self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["syn_0001.json", "syn_0002.json", "syn_0003.json"])
+
+        for expected_id, expected_case in (("SYN-0001", "syn_0001"), ("SYN-0002", "syn_0002"), ("SYN-0003", "syn_0003")):
+            doc = load_json(out_dir / f"{expected_case}.json")
+            self.assertEqual(set(doc.keys()), EXPECTED_PATIENT_TOP_KEYS)
+            self.assertEqual(doc["schema"], "psci_patient_profile/1.0")
+            self.assertEqual(doc["profile_id"], expected_id)
+            self.assertEqual(doc["case_key"], expected_case)
+            self.assertNotIn("cases", doc)
+            self.assertIn("# 3 Patient profile", doc["replacement"]["patient_section3_markdown"])
+
+    def test_patients_only_interrupted_llm_run_resumes_and_leaves_only_clean_patient_files(self):
+        cases = test_fixtures.build_synthetic_profiles(2)
+        for c in cases:
+            for k in SAMPLE_SLOTS:
+                set_path(c, k, "")
+        raw_file = self.tmp / "two_llm.json"
+        raw_file.write_text(json.dumps({"profiles": cases}), encoding="utf-8")
+        out_dir = self.tmp / "resume_patients"
+
+        neutral_slots = {
+            **SAMPLE_SLOTS,
+            "4_daily_life_func.mobility_and_social_change":
+                "Spends quiet mornings indoors and keeps family visits shorter when tired.",
+            "4_daily_life_func.who_helps_and_how":
+                "A family member checks in on clinic dates and helps with heavier errands.",
+            "7_self_perception.biggest_worry":
+                "Worries about losing everyday independence or putting extra strain on family.",
+        }
+        neutral_agenda = [
+            "Keeping steady energy through the afternoon by pacing morning routines.",
+            "Holding on to everyday independence without putting extra strain on family.",
+        ]
+
+        # First run succeeds on case 1, then hits fatal HTTP 401 on case 2.
+        mock1 = OpenAIStrictMockTransport([
+            {k.rsplit(".", 1)[-1]: v for k, v in neutral_slots.items()},
+            {"items": neutral_agenda},
+            LLMError("OpenAI HTTP 401", status_code=401),
+        ])
+        with clean_llm_env(OPENAI_API_KEY="translator-openai-test-token"):
+            tr1 = cli.build_translator(self.config, "auto", transport=mock1)
+            sum1 = cli.run(
+                [str(raw_file)], out_dir, self.scenario, tr1,
+                quiet=True, persona_mode="llm", agenda_mode="llm", patients_only=True,
+            )
+        self.assertFalse(sum1["ready"])
+        self.assertTrue((out_dir / "checkpoint.json").is_file())
+        self.assertFalse((out_dir / "syn_0001.json").exists())
+
+        # Second run with --resume finishes case 2 without re-requesting case 1 and cleans up checkpoint/progress/lock!
+        mock2 = OpenAIStrictMockTransport([
+            {k.rsplit(".", 1)[-1]: v for k, v in neutral_slots.items()},
+            {"items": neutral_agenda},
+        ])
+        with clean_llm_env(OPENAI_API_KEY="translator-openai-test-token"):
+            tr2 = cli.build_translator(self.config, "auto", transport=mock2)
+            sum2 = cli.run(
+                [str(raw_file)], out_dir, self.scenario, tr2,
+                quiet=True, persona_mode="llm", agenda_mode="llm", resume=True, patients_only=True,
+            )
+        self.assertTrue(sum2["ready"])
+        self.assertEqual(len(mock2.calls), 2)
+        self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["syn_0001.json", "syn_0002.json"])
 
 
 class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
@@ -435,7 +530,7 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
         prof["6_communication"]["turn_length"] = "extended_connected_turns"
         raw_file = self.tmp / "input.json"
         raw_file.write_text(json.dumps(prof), encoding="utf-8")
-        out_bundle = self.tmp / "openai_e2e.bundle.json"
+        out_patient = self.tmp / "openai_e2e_syn_0001.json"
 
         with clean_llm_env(OPENAI_API_KEY="translator-openai-test-token"):
             translator = cli.build_translator(cfg, "auto", transport=mock, dictionary_path=dict_copy)
@@ -449,8 +544,8 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
                     translator,
                     persona_mode="llm",
                     agenda_mode="llm",
-                    bundle_out=out_bundle,
-                    single_json_only=True,
+                    patient_out=out_patient,
+                    patients_only=True,
                 )
 
         self.assertTrue(summary["ready"])
@@ -458,6 +553,9 @@ class TestOpenAIPayloadAndStrictSchemas(unittest.TestCase):
         self.assertIn("Total OpenAI cost:", buf.getvalue())
         saved_entry = load_json(dict_copy)["entries"]["6_communication.turn_length"]["extended_connected_turns"]
         self.assertEqual(saved_entry["source"], "openai_self_review")
+        patient_doc = load_json(out_patient)
+        self.assertEqual(patient_doc["schema"], "psci_patient_profile/1.0")
+        self.assertNotIn("cases", patient_doc)
 
 
 class TestMissingEvidenceBankAndOneClickTool(unittest.TestCase):
@@ -478,39 +576,95 @@ class TestMissingEvidenceBankAndOneClickTool(unittest.TestCase):
         self.assertIn("No evidence_bank.yaml definition", defn["note"])
         self.assertEqual(EvidenceBank(None).params, {})
 
-    def test_generate_one_bundle_local_and_mock_openai_and_missing_key_message(self):
-        # 1. Missing key in online mode gives friendly error and exit code 2 before spawning generator.
+    def test_generate_profiles_single_and_multi_patient_files_and_collision_safety(self):
         cfg_file = self.tmp / "cfg.json"
         cfg = cli.load_config()
         cfg["paths"]["env_files"] = []
         cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
+
+        # 1. Missing key in online mode gives friendly error and exit code 2 before spawning generator.
         err_buf = io.StringIO()
         with clean_llm_env(), contextlib.redirect_stderr(err_buf):
-            rc, path, _ = one_bundle.generate_bundle(
+            rc, paths, _ = gen_profiles.generate_profiles(
                 n=1, seed=42, out=self.tmp / "should_not_exist.json",
                 persona_mode="llm", config_path=cfg_file, quiet=True,
             )
         self.assertEqual(rc, 2)
-        self.assertIsNone(path)
+        self.assertEqual(paths, [])
         self.assertIn("OPENAI_API_KEY", err_buf.getvalue())
         self.assertFalse((self.tmp / "should_not_exist.json").exists())
 
-        # 2. Offline --persona-mode local produces a single consolidated JSON file end-to-end.
-        local_out = self.tmp / "local_one.json"
-        rc_local, written_local, summary_local = one_bundle.generate_bundle(
-            n=1, seed=20261215, out=local_out, persona_mode="local",
-            bundle_only=True, config_path=cfg_file, quiet=True,
-        )
-        self.assertEqual(rc_local, 0)
-        self.assertEqual(written_local, local_out)
-        self.assertTrue(local_out.is_file())
-        self.assertTrue(summary_local["ready"])
-        local_doc = load_json(local_out)
-        self.assertEqual(local_doc["schema"], "psci_profile_bundle/1.0")
-        self.assertEqual(local_doc["profile_count"], 1)
-        self.assertIn("# 3 Patient profile", local_doc["replacement"]["patient_section3_markdown"])
+        # 2. Reject --out (single file) when --n > 1 so multiple patients can never be stuffed into one file!
+        with self.assertRaisesRegex(ValueError, "--out is for a single patient"):
+            gen_profiles.generate_profiles(
+                n=3, seed=42, out=self.tmp / "bad_multi.json",
+                persona_mode="local", config_path=cfg_file, quiet=True,
+            )
 
-        # 3. Online dual-LLM mode with mock OpenAI transport produces one consolidated JSON file cleanly.
+        # 3. --n 1 into --out-dir: first run creates syn_0001.json; second run preserves syn_0001.json and creates syn_0001_seed*.json!
+        clicks_dir = self.tmp / "repeated_clicks"
+        rc1, written1, sum1 = gen_profiles.generate_profiles(
+            n=1, seed=20261215, out_dir=clicks_dir, persona_mode="local",
+            config_path=cfg_file, quiet=True,
+        )
+        self.assertEqual(rc1, 0)
+        self.assertEqual(len(written1), 1)
+        self.assertEqual(written1[0], clicks_dir / "syn_0001.json")
+        self.assertTrue(sum1["ready"])
+        doc1 = load_json(written1[0])
+        self.assertEqual(doc1["schema"], "psci_patient_profile/1.0")
+        self.assertEqual(doc1["profile_id"], "SYN-0001")
+        self.assertNotIn("cases", doc1)
+        self.assertIn("# 3 Patient profile", doc1["replacement"]["patient_section3_markdown"])
+
+        rc2, written2, _ = one_bundle.generate_bundle(
+            n=1, seed=20261216, out_dir=clicks_dir, persona_mode="local",
+            config_path=cfg_file, quiet=True,
+        )
+        self.assertEqual(rc2, 0)
+        self.assertEqual(len(written2), 1)
+        self.assertNotEqual(written2[0], written1[0])
+        self.assertTrue(written2[0].name.startswith("syn_0001_seed20261216_"))
+        self.assertTrue(written1[0].is_file())
+        self.assertTrue(written2[0].is_file())
+
+        # 4. --n 3 into an explicit empty --out-dir produces ONLY syn_0001.json, syn_0002.json, syn_0003.json!
+        batch3_dir = self.tmp / "clean_batch_3"
+        rc3, written3, sum3 = gen_profiles.generate_profiles(
+            n=3, seed=20261215, out_dir=batch3_dir, persona_mode="local",
+            where=["stroke.phase=chronic"], config_path=cfg_file, quiet=True,
+        )
+        self.assertEqual(rc3, 0)
+        self.assertTrue(sum3["ready"])
+        self.assertEqual([p.name for p in written3], ["syn_0001.json", "syn_0002.json", "syn_0003.json"])
+        self.assertEqual(sorted(p.name for p in batch3_dir.iterdir()), ["syn_0001.json", "syn_0002.json", "syn_0003.json"])
+        for idx, pfile in enumerate(written3, 1):
+            pdoc = load_json(pfile)
+            self.assertEqual(set(pdoc.keys()), EXPECTED_PATIENT_TOP_KEYS)
+            self.assertEqual(pdoc["schema"], "psci_patient_profile/1.0")
+            self.assertEqual(pdoc["profile_id"], f"SYN-000{idx}")
+            self.assertEqual(pdoc["case_key"], f"syn_000{idx}")
+            self.assertNotIn("cases", pdoc)
+            self.assertEqual(pdoc["raw_profile"]["2_stroke_severity_course"]["phase"], "chronic")
+            spliced_p, spliced_t = bundle.splice_scenario_prompts(
+                FINALIZED_PATIENT_TEMPLATE, FINALIZED_THERAPIST_TEMPLATE, pdoc["replacement"]
+            )
+            self.assertIn(f"Case SYN-000{idx}", spliced_p)
+            self.assertIn(f"Case SYN-000{idx}", spliced_t)
+
+        # 5. --n 2 into a NON-EMPTY --out-dir creates batch_<stamp>_seed<seed>/ containing ONLY syn_0001.json, syn_0002.json!
+        rc_sub, written_sub, _ = gen_profiles.generate_profiles(
+            n=2, seed=77, out_dir=clicks_dir, persona_mode="local",
+            config_path=cfg_file, quiet=True,
+        )
+        self.assertEqual(rc_sub, 0)
+        self.assertEqual([p.name for p in written_sub], ["syn_0001.json", "syn_0002.json"])
+        sub_folder = written_sub[0].parent
+        self.assertEqual(sub_folder.parent, clicks_dir)
+        self.assertTrue(sub_folder.name.startswith("batch_"))
+        self.assertEqual(sorted(p.name for p in sub_folder.iterdir()), ["syn_0001.json", "syn_0002.json"])
+
+        # 6. Online dual-LLM mode with mock OpenAI transport produces 1 clean JSON file per patient.
         neutral_slots = {
             **SAMPLE_SLOTS,
             "4_daily_life_func.mobility_and_social_change":
@@ -524,56 +678,25 @@ class TestMissingEvidenceBankAndOneClickTool(unittest.TestCase):
             "Keeping steady energy through the afternoon by pacing morning routines.",
             "Holding on to everyday independence without putting extra strain on family.",
         ]
-        llm_out = self.tmp / "llm_one.json"
+        llm_out = self.tmp / "llm_syn_0001.json"
         mock = OpenAIStrictMockTransport([
             {k.rsplit(".", 1)[-1]: v for k, v in neutral_slots.items()},
             {"items": neutral_agenda},
         ])
         with clean_llm_env(OPENAI_API_KEY="translator-openai-test-token"):
-            rc_llm, written_llm, summary_llm = one_bundle.generate_bundle(
+            rc_llm, written_llm, summary_llm = gen_profiles.generate_profiles(
                 n=1, seed=20261215, out=llm_out, persona_mode="llm", agenda_mode="llm",
-                bundle_only=True, config_path=cfg_file, transport=mock, quiet=True,
+                patients_only=True, config_path=cfg_file, transport=mock, quiet=True,
             )
         self.assertEqual(rc_llm, 0)
-        self.assertEqual(written_llm, llm_out)
+        self.assertEqual(written_llm, [llm_out])
         self.assertTrue(llm_out.is_file())
         self.assertEqual(summary_llm["api_calls"], 2)
         llm_doc = load_json(llm_out)
+        self.assertEqual(llm_doc["schema"], "psci_patient_profile/1.0")
         self.assertEqual(llm_doc["provider"], "openai")
         self.assertEqual(llm_doc["patient_agenda"]["items"], neutral_agenda)
-
-        # 4. Also verify against a public-repo-style generator script (no evidence_bank.yaml, strict CLI flags).
-        pub_gen_dir = self.tmp / "public_gen"
-        pub_gen_dir.mkdir()
-        pub_gen_script = pub_gen_dir / "synthetic.py"
-        sample_json = json.dumps(test_fixtures.build_synthetic_profiles(1)[0])
-        pub_gen_script.write_text(
-            "import argparse, json\n"
-            "from pathlib import Path\n"
-            "ap = argparse.ArgumentParser()\n"
-            "ap.add_argument('--n', type=int, default=1)\n"
-            "ap.add_argument('--seed', type=int, default=42)\n"
-            "ap.add_argument('--out', type=Path, required=True)\n"
-            "args = ap.parse_args()\n"
-            f"prof = json.loads({sample_json!r})\n"
-            "args.out.parent.mkdir(parents=True, exist_ok=True)\n"
-            "args.out.write_text(json.dumps({'profiles': [prof]}), encoding='utf-8')\n",
-            encoding="utf-8",
-        )
-        pub_out = self.tmp / "public_gen_bundle.json"
-        mock_pub = OpenAIStrictMockTransport([
-            {k.rsplit(".", 1)[-1]: v for k, v in SAMPLE_SLOTS.items()},
-            {"items": SAMPLE_AGENDA_ITEMS},
-        ])
-        with clean_llm_env(OPENAI_API_KEY="translator-openai-test-token"):
-            rc_pub, written_pub, _ = one_bundle.generate_bundle(
-                n=1, seed=99, out=pub_out, persona_mode="llm", agenda_mode="llm",
-                bundle_only=True, config_path=cfg_file, generator_script=pub_gen_script,
-                transport=mock_pub, quiet=True,
-            )
-        self.assertEqual(rc_pub, 0)
-        self.assertEqual(written_pub, pub_out)
-        self.assertEqual(load_json(pub_out)["profile_id"], "SYN-0001")
+        self.assertNotIn("cases", llm_doc)
 
 
 if __name__ == "__main__":

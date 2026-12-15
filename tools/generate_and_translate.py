@@ -74,16 +74,20 @@ def main(argv=None) -> int:
                        help="Use local rules or send the nine synthetic narratives to OpenAI/OpenRouter for up to five priorities.")
     group.add_argument("--no-agenda", action="store_true", help="Omit private priorities for legacy exports.")
     group.add_argument("--agendas", type=Path, help="Reviewed patient_agendas.json for the same complete cases.")
-    ap.add_argument("--bundle-out", type=Path, default=None,
-                    help="Also write the consolidated single-JSON bundle (psci_profile_bundle/1.0) to this file.")
-    ap.add_argument("--single-json", "--single-json-only", dest="single_json_only", action="store_true",
-                    help="Emit only the consolidated single-JSON bundle inside translated/ (or --bundle-out).")
+    ap.add_argument("--patients-only", "--single-json", "--single-json-only", dest="patients_only", action="store_true",
+                    help="Emit ONLY one clean JSON file per patient (<case>.json) inside translated/ with no extra subfolders.")
+    ap.add_argument("--patient-out", "--bundle-out", dest="patient_out", type=Path, default=None,
+                    help="Not valid for multi-patient batches (--n >= 12); use --patients-only so each patient gets its own JSON file.")
     ap.add_argument("--scenario", help="Translator scenario name or scenario JSON path.")
     ap.add_argument("--patches", type=Path, help="Previously reviewed per-case nine-field patch file")
     ap.add_argument("--include-unpatched", action="store_true",
                     help="Allow LLM completion of input cases absent from --patches.")
     ap.add_argument("--emit-instances", action="store_true", help="also write full patient/therapist TXT")
     args = ap.parse_args(argv)
+    if args.patient_out is not None:
+        ap.error("--patient-out is only for a single patient; for multi-patient batches use --patients-only so each patient gets its own <case>.json file")
+    if args.patients_only and args.emit_instances:
+        ap.error("--patients-only cannot be combined with --emit-instances")
     online = args.persona_mode == "llm" or args.agenda_mode == "llm"
     if online and args.llm_mode == "off":
         ap.error("LLM completion and agenda drafting cannot run with --llm-mode off")
@@ -154,21 +158,40 @@ def main(argv=None) -> int:
         tr_cmd.extend(["--agendas", str(args.agendas)])
     if args.agenda_mode == "llm":
         tr_cmd.extend(["--agenda-mode", "llm"])
-    bundle_target = (args.bundle_out if args.bundle_out.is_absolute() else WORKSPACE / args.bundle_out) if args.bundle_out else None
-    if bundle_target is not None:
-        tr_cmd.extend(["--bundle-out", str(bundle_target)])
-    if args.single_json_only:
-        tr_cmd.append("--single-json-only")
+    if args.patients_only:
+        tr_cmd.append("--patients-only")
     retval = run(tr_cmd, allow_incomplete=True)
-    if args.single_json_only:
-        bfile = bundle_target or (trans_dir / (f"{json.loads(files[0].read_text(encoding='utf-8'))['id'].lower().replace('-', '_')}.bundle.json"
-                                               if len(files) == 1 else "translated_bundle.json"))
-        if not bfile.is_file():
-            sys.exit("No consolidated bundle written. Translation failed.")
-        bdoc = json.loads(bfile.read_text(encoding="utf-8"))
-        quality = bdoc["completeness"]
-        usage = bdoc["usage"]
-        section3 = len(bdoc["cases"]) if quality["ready"] else 0
+    if args.patients_only:
+        pfiles = sorted(
+            p for p in trans_dir.glob("*.json")
+            if p.is_file() and p.name not in ("checkpoint.json", "progress.json")
+        )
+        if not pfiles:
+            sys.exit("No per-patient JSON files written. Translation failed.")
+        pdocs = [json.loads(p.read_text(encoding="utf-8")) for p in pfiles]
+        cases_comp = [d["completeness"] for d in pdocs]
+        agendas_list = [tuple(d["patient_agenda"]["items"]) for d in pdocs if d.get("patient_agenda")]
+        quality = {
+            "ready": all(c.get("ready", not c.get("issues")) for c in cases_comp) and len(pdocs) == len(files),
+            "profiles": len(pdocs),
+            "missing_before": sum(len(c.get("missing_before", [])) for c in cases_comp),
+            "missing_after": sum(len(c.get("missing_after", [])) for c in cases_comp),
+            "filled_locally": sum(len(c.get("from_local", [])) for c in cases_comp),
+            "patient_agendas": len(agendas_list),
+            "distinct_patient_agendas": len(set(agendas_list)),
+            "agenda_mode": ("file" if args.agendas else args.agenda_mode) if not args.no_agenda else "off",
+            "agenda_calls": sum(c.get("agenda_calls", 0) for c in cases_comp),
+            "agenda_items": sum(len(a) for a in agendas_list),
+            "persona_calls": sum(c.get("persona_calls", 0) for c in cases_comp),
+            "failed_profiles": sum(bool(c.get("issues")) for c in cases_comp),
+            "not_processed": len(files) - len(pdocs),
+        }
+        section3 = len(pdocs) if quality["ready"] else 0
+        usage = {
+            "api_calls": quality["persona_calls"] + quality["agenda_calls"],
+            "cost_usd": None,
+            "cost_reported_calls": 0,
+        }
     else:
         report = trans_dir / "completeness_report.json"
         if not report.is_file():

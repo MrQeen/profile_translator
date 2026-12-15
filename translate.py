@@ -4,10 +4,11 @@ Check nine narrative slots and derive up to five patient-only priorities before 
 Use --persona-mode local to fill blanks offline, or draft for incomplete previews.
 
 Examples (run from the LLM Study workspace root):
+  python -B profile_translator/translate.py --input path/to/raw --persona-mode local --patients-only --output Output/patients
+  python -B profile_translator/translate.py --input path/to/one.json --persona-mode llm --agenda-mode llm --patients-only --patient-out Output/syn_0001.json
   python -B profile_translator/translate.py --input path/to/raw --persona-mode local --emit-instances --output Output/local
   python -B profile_translator/translate.py --persona-mode draft --llm-mode off --output Output/draft
   python -B profile_translator/translate.py --input path/to/raw --patches reviewed.json --llm-mode off --output Output/replay
-  python -B profile_translator/translate.py --input path/to/one.json --persona-mode llm --llm-mode auto --output Output/filled
   python -B profile_translator/translate.py --check-coverage
 """
 from __future__ import annotations
@@ -166,8 +167,17 @@ def run(inputs: list[str], output: Path, scenario: dict, translator: ProfileTran
         emit_instances: bool = False, persona_mode: str = "check", patches_path: Path | None = None,
         include_unpatched: bool = False, resume: bool = False, include_agenda: bool = True,
         agendas_path: Path | None = None, agenda_mode: str = "local",
-        bundle_out: Path | None = None, single_json_only: bool = False) -> dict:
+        patient_out: Path | None = None, bundle_out: Path | None = None,
+        patients_only: bool = False, single_json_only: bool = False) -> dict:
     """Validate the whole batch before publishing. Incomplete previews require draft mode."""
+    patients_only = bool(patients_only or single_json_only)
+    if patient_out is not None and bundle_out is not None and Path(patient_out).resolve() != Path(bundle_out).resolve():
+        raise TranslationError("Conflicting --patient-out and --bundle-out paths")
+    target_patient_file = Path(patient_out) if patient_out is not None else (
+        Path(bundle_out) if bundle_out is not None else None
+    )
+    if patients_only and emit_instances:
+        raise TranslationError("--patients-only cannot be combined with --emit-instances")
     if agenda_mode not in ("local", "llm"):
         raise TranslationError("Invalid agenda mode")
     if agenda_mode == "llm":
@@ -185,9 +195,11 @@ def run(inputs: list[str], output: Path, scenario: dict, translator: ProfileTran
     with exclusive_run(output) if online else nullcontext():
         summary = _run(inputs, output, scenario, translator, id_template, manifest_version, quiet,
                        emit_instances, persona_mode, patches_path, include_unpatched, resume, include_agenda,
-                       agendas_path, agenda_mode, bundle_out, single_json_only)
-    if single_json_only and summary.get("bundle_file"):
+                       agendas_path, agenda_mode, target_patient_file, patients_only)
+    if patients_only and summary.get("patient_files"):
         (output / ".run.lock").unlink(missing_ok=True)
+        (output / "checkpoint.json").unlink(missing_ok=True)
+        (output / "progress.json").unlink(missing_ok=True)
         try:
             if output.is_dir() and not any(output.iterdir()):
                 output.rmdir()
@@ -198,7 +210,7 @@ def run(inputs: list[str], output: Path, scenario: dict, translator: ProfileTran
 
 def _run(inputs, output, scenario, translator, id_template, manifest_version, quiet,
          emit_instances, persona_mode, patches_path, include_unpatched, resume, include_agenda,
-         agendas_path, agenda_mode, bundle_out, single_json_only):
+         agendas_path, agenda_mode, target_patient_file, patients_only):
     if persona_mode not in persona.MODES:
         raise TranslationError("Invalid persona mode")
     if persona_mode == "llm" and (translator.llm_mode != "auto" or not translator.reviewer):
@@ -236,6 +248,11 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
         seen.add(case)
         seen_ids.add(iid.casefold())
         cases.append((prof, case, iid))
+    if target_patient_file is not None and len(cases) > 1:
+        raise TranslationError(
+            f"--patient-out is for a single patient (got {len(cases)} patients); "
+            "use --output <DIR> --patients-only so each patient gets its own <case>.json file."
+        )
     if patches_path and not any(p["id"] in patches for p, _, _ in cases):
         raise TranslationError("No patch id matches the selected cases")
     if (persona_mode == "llm" or agenda_mode == "llm") and patches_path and not include_unpatched:
@@ -245,7 +262,7 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
             raise TranslationError(f"{len(uncovered)} input cases have no matching patch id. Narrow --input "
                                    "or use --include-unpatched to request completion for them too.")
     tdir, idir, sdir = output / "translated_profiles", output / "instances", output / "section3"
-    exports, staged, entries, agendas, bundle_cases = [], [], [], [], []
+    exports, staged, entries, agendas, patient_docs = [], [], [], [], []
     start_call = len(translator.usage_records)
     raw_by_id = {raw["id"]: deepcopy(raw) for raw, _, _ in cases}
     # Check the whole input before any model call, including conflicts late in a batch.
@@ -388,15 +405,24 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
                         "patch": {k: get_path(prof, k) for k in paths}}
         if not report["issues"]:
             exports.append(patch_record)
-        bundle_cases.append(bundle.build_case_bundle_entry(
-            raw_profile=raw_by_id[pid],
-            completed_profile=deepcopy(prof),
-            translated_profile=translated,
-            section3=sec3,
-            persona_patch=patch_record,
-            agenda_items=priorities,
-            agenda_source=report.get("agenda_source", "off"),
-            completeness_case=report,
+        patient_completeness = {
+            "mode": persona_mode,
+            "ready": not bool(report["issues"]),
+            **deepcopy(report),
+        }
+        patient_docs.append((
+            case,
+            bundle.build_patient_json(
+                raw_profile=raw_by_id[pid],
+                completed_profile=deepcopy(prof),
+                translated_profile=translated,
+                section3=sec3,
+                persona_patch=patch_record,
+                agenda_items=priorities,
+                agenda_source=report.get("agenda_source", "off"),
+                completeness=patient_completeness,
+                provider=translator.provider,
+            ),
         ))
         if progress:
             progress.save("running", prof, report, passed=True)
@@ -432,20 +458,19 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
     if stopped:
         quality["stopped_reason"] = stopped
     manifest = None
-    bundle_written: Path | None = None
+    written_patient_files: list[Path] = []
     usage_doc = {"profiles": len(cases), **usage}
     if publish:
-        bundle_doc = bundle.build_bundle(
-            bundle_cases,
-            completeness=quality,
-            usage=usage_doc,
-            provider=translator.provider,
-        )
-        bundle_bytes = dump_json_bytes(bundle_doc)
-        if single_json_only:
-            default_name = f"{bundle_cases[0]['case_key']}.bundle.json" if len(bundle_cases) == 1 else "translated_bundle.json"
-            bundle_written = Path(bundle_out) if bundle_out is not None else (output / default_name)
-            atomic_write_bytes(bundle_written, bundle_bytes)
+        if patients_only:
+            if target_patient_file is not None:
+                _, pdoc = patient_docs[0]
+                atomic_write_bytes(target_patient_file, dump_json_bytes(pdoc))
+                written_patient_files.append(target_patient_file)
+            else:
+                for case_name, pdoc in patient_docs:
+                    p_path = output / f"{case_name}.json"
+                    atomic_write_bytes(p_path, dump_json_bytes(pdoc))
+                    written_patient_files.append(p_path)
             if progress:
                 (output / "checkpoint.json").unlink(missing_ok=True)
                 (output / "progress.json").unlink(missing_ok=True)
@@ -454,13 +479,17 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
                 atomic_write_bytes(path, body)
             if emit_instances:
                 manifest = renderer.write_manifest(idir, entries, manifest_version)
-            default_bundle = output / "translated_bundle.json"
-            atomic_write_bytes(default_bundle, bundle_bytes)
-            bundle_written = default_bundle
-            if bundle_out is not None and Path(bundle_out).resolve() != default_bundle.resolve():
-                bundle_written = Path(bundle_out)
-                atomic_write_bytes(bundle_written, bundle_bytes)
-    if not (single_json_only and publish):
+            pdir = output / "patients"
+            for case_name, pdoc in patient_docs:
+                p_path = pdir / f"{case_name}.json"
+                atomic_write_bytes(p_path, dump_json_bytes(pdoc))
+                written_patient_files.append(p_path)
+            if target_patient_file is not None:
+                _, pdoc = patient_docs[0]
+                if target_patient_file.resolve() != written_patient_files[0].resolve():
+                    atomic_write_bytes(target_patient_file, dump_json_bytes(pdoc))
+                    written_patient_files = [target_patient_file]
+    if not patients_only:
         if ready and persona_mode != "draft":
             atomic_write_bytes(patch_out, dump_json_bytes({"schema": persona.PATCH_SCHEMA, "profiles": exports}))
             if agendas:
@@ -474,24 +503,35 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
         atomic_write_bytes(output / "usage_summary.json", dump_json_bytes(usage_doc))
         if progress and not stopped:
             progress.save("completed" if ready else "incomplete")
+    elif progress and not publish and not stopped:
+        progress.save("incomplete")
+    out_display = (
+        written_patient_files[0]
+        if (patients_only and target_patient_file is not None and written_patient_files)
+        else output
+    )
     summary = {"profiles": len(cases), "api_calls": usage["api_calls"],
-               "section3_files": (0 if single_json_only else len(cases)) if publish else 0, "cost_usd": usage["cost_usd"],
+               "section3_files": (0 if patients_only else len(cases)) if publish else 0,
+               "patient_files": [str(p) for p in written_patient_files],
+               "cost_usd": usage["cost_usd"],
                "patient_agendas": quality["patient_agendas"], "filled_locally": quality["filled_locally"],
                "agenda_calls": quality["agenda_calls"], "agenda_items": quality["agenda_items"],
-               "output": str(bundle_written if single_json_only and bundle_written else output),
+               "output": str(out_display),
                "ready": ready, "missing_after": quality["missing_after"],
                "failed_profiles": quality["failed_profiles"], "not_processed": quality["not_processed"],
                "usage": usage}
-    if bundle_written is not None:
-        summary["bundle_file"] = str(bundle_written)
+    if len(written_patient_files) == 1:
+        summary["patient_file"] = str(written_patient_files[0])
     if stopped:
         summary["stopped_reason"] = stopped
     if manifest is not None:
         summary["manifest_instances"] = len(manifest["instances"])
     if not quiet:
         if not ready:
-            print("INCOMPLETE: " + ("draft only" if publish else "formal export blocked") +
-                  f". See {output / 'completeness_report.json'}", file=sys.stderr)
+            detail = (
+                f". Stopped: {stopped}" if stopped else ""
+            ) if patients_only else f". See {output / 'completeness_report.json'}"
+            print("INCOMPLETE: " + ("draft only" if publish else "formal export blocked") + detail, file=sys.stderr)
         print(json.dumps({k: v for k, v in summary.items() if k != "usage"}, ensure_ascii=False))
         cost_label = "OpenAI" if translator.provider == "openai" else "OpenRouter"
         print(format_cost_line(usage, provider_label=cost_label), flush=True)
@@ -541,10 +581,10 @@ def main(argv=None) -> int:
                        help="Derive up to five priorities locally, or use llm to send the nine synthetic narrative fields to OpenAI/OpenRouter.")
     group.add_argument("--no-agenda", action="store_true", help="Omit the private agenda for legacy exports.")
     group.add_argument("--agendas", type=Path, help="Replay reviewed patient_agendas.json for matching complete cases.")
-    ap.add_argument("--bundle-out", type=Path, default=None,
-                    help="Write a consolidated single-JSON bundle (psci_profile_bundle/1.0) with ready-to-splice replacement blocks.")
-    ap.add_argument("--single-json", "--single-json-only", dest="single_json_only", action="store_true",
-                    help="Emit only the consolidated single-JSON bundle without creating multi-folder outputs.")
+    ap.add_argument("--patient-out", "--bundle-out", dest="patient_out", type=Path, default=None,
+                    help="Write ONE single patient's clean JSON (psci_patient_profile/1.0) to this file (requires 1 input patient).")
+    ap.add_argument("--patients-only", "--single-json", "--single-json-only", dest="patients_only", action="store_true",
+                    help="Emit ONLY one clean JSON file per patient (<output>/<case>.json, or --patient-out for 1 patient) with no extra subfolders or batch files.")
     ap.add_argument("--patches", type=Path, help="Apply case-specific free text before checking completeness.")
     ap.add_argument("--resume", action="store_true",
                     help="Continue from checkpoint.json in the same --output with the same cases and options.")
@@ -566,14 +606,14 @@ def main(argv=None) -> int:
         mode = args.llm_mode or ("auto" if args.agenda_mode == "llm" else
                                  "off" if args.persona_mode == "local" else configured_mode)
         translator = build_translator(config, mode, allow_unresolved=args.allow_unresolved, provider=args.provider)
-        bundle_out = ws_path(args.bundle_out) if args.bundle_out else None
+        patient_out = ws_path(args.patient_out) if args.patient_out else None
         summary = run(args.input or [config["paths"]["input"]], ws_path(args.output or config["paths"]["output"]),
                       scenario, translator, id_template=args.instance_id_template or d["instance_id_template"],
                       manifest_version=d["manifest_version"], emit_instances=args.emit_instances,
                       persona_mode=args.persona_mode, patches_path=ws_path(args.patches) if args.patches else None,
                       include_unpatched=args.include_unpatched, resume=args.resume,
                       include_agenda=not args.no_agenda, agendas_path=ws_path(args.agendas) if args.agendas else None,
-                      agenda_mode=args.agenda_mode, bundle_out=bundle_out, single_json_only=args.single_json_only)
+                      agenda_mode=args.agenda_mode, patient_out=patient_out, patients_only=args.patients_only)
         if summary.get("stopped_reason") or (not summary["ready"] and args.persona_mode != "draft"):
             return 2
     except KeyboardInterrupt:

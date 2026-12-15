@@ -1,4 +1,7 @@
-"""Consolidated single-JSON profile bundle (`psci_profile_bundle/1.0`) for direct scenario splicing.
+"""Single-patient JSON profile builder (`psci_patient_profile/1.0`) for direct scenario splicing.
+
+Every JSON document produced here represents strictly ONE patient (never a multi-patient bundle
+or `"cases"` array). Different patients are always saved as separate `.json` files.
 
 Builds drop-in Markdown replacement blocks aligned with Finalized Scenarios:
 - `patient.txt` Section 3 (`# 3 Patient profile` .. before `# 4 Patient rules`), including 3.1-3.7
@@ -15,7 +18,7 @@ import re
 from . import agenda, persona, renderer
 from .translator import VERSION, dump_json_bytes, sha256_bytes
 
-BUNDLE_SCHEMA = "psci_profile_bundle/1.0"
+PATIENT_PROFILE_SCHEMA = "psci_patient_profile/1.0"
 
 PATIENT_SECTION3_INTRO = (
     "Use this full record to portray the person. The assessment language and scores are private preparation "
@@ -113,7 +116,7 @@ def build_therapist_section3_markdown(translated: dict, section3: dict) -> str:
     return "\n".join(lines).strip()
 
 
-def build_case_bundle_entry(
+def build_patient_json(
     *,
     raw_profile: dict,
     completed_profile: dict,
@@ -122,9 +125,11 @@ def build_case_bundle_entry(
     persona_patch: dict,
     agenda_items: list[str],
     agenda_source: str,
-    completeness_case: dict,
+    completeness: dict,
+    provider: str = "offline",
+    created_at_utc: str | None = None,
 ) -> dict:
-    """Assemble the complete single-case record for `psci_profile_bundle/1.0`."""
+    """Build a standalone `psci_patient_profile/1.0` JSON document for ONE single patient."""
     pid = str(translated_profile.get("id") or raw_profile.get("id") or "")
     case_key = renderer.instance_id_for(pid, "{case}") if pid else "case"
     patient_sec3_md = build_patient_section3_markdown(translated_profile, section3)
@@ -176,7 +181,12 @@ def build_case_bundle_entry(
         "translated_profile_sha256": translated_sha,
         "section3_json_sha256": sec3_json_sha,
     }
+    timestamp = created_at_utc or _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
     return {
+        "schema": PATIENT_PROFILE_SCHEMA,
+        "translator_version": VERSION,
+        "created_at_utc": timestamp,
+        "provider": provider,
         "profile_id": pid,
         "case_key": case_key,
         "replacement": replacement,
@@ -186,50 +196,8 @@ def build_case_bundle_entry(
         "translated_profile": translated_profile,
         "raw_profile": raw_profile,
         "hashes": hashes,
-        "completeness": completeness_case,
+        "completeness": copy.deepcopy(completeness),
     }
-
-
-def build_bundle(
-    case_entries: list[dict],
-    *,
-    completeness: dict,
-    usage: dict,
-    provider: str = "offline",
-) -> dict:
-    """Create the top-level `psci_profile_bundle/1.0` JSON document.
-
-    Always exposes `cases` for uniform batch iteration, and when `len(case_entries) == 1`
-    also hoists `profile_id`, `case_key`, `replacement`, `patient_agenda`, `persona_patch`,
-    `section3`, `translated_profile`, `raw_profile`, and `hashes` to the top level so
-    single-profile consumers can read `bundle["replacement"]` directly.
-    """
-    doc: dict = {
-        "schema": BUNDLE_SCHEMA,
-        "translator_version": VERSION,
-        "created_at_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-        "provider": provider,
-        "profile_count": len(case_entries),
-        "single_profile": len(case_entries) == 1,
-    }
-    if len(case_entries) == 1:
-        c0 = case_entries[0]
-        for key in (
-            "profile_id",
-            "case_key",
-            "replacement",
-            "patient_agenda",
-            "persona_patch",
-            "section3",
-            "translated_profile",
-            "raw_profile",
-            "hashes",
-        ):
-            doc[key] = c0[key]
-    doc["completeness"] = completeness
-    doc["usage"] = usage
-    doc["cases"] = case_entries
-    return doc
 
 
 def _replace_between_headings(text: str, start_heading: str, before_heading: str, new_block: str, label: str) -> str:
@@ -243,7 +211,7 @@ def _replace_between_headings(text: str, start_heading: str, before_heading: str
 
 
 def splice_scenario_prompts(patient_template: str, therapist_template: str, replacement: dict) -> tuple[str, str]:
-    """Splice a bundle's `replacement` blocks into a Finalized Scenario `patient.txt` & `therapist.txt` pair."""
+    """Splice a patient JSON's `replacement` blocks into a Finalized Scenario `patient.txt` & `therapist.txt` pair."""
     anchors = replacement.get("anchors") or ANCHORS
     p_sec3_anc = anchors["patient_section3"]
     p_ag_anc = anchors["patient_agenda"]
