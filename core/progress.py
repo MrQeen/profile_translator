@@ -72,6 +72,8 @@ class Progress:
             "routing": translator.routing,
         })
         self.saved = {}
+        self.agendas = {}
+        self.agenda_counts = {}
         self.history = []
         self.counts = {}
         self.rejections = {}
@@ -87,6 +89,8 @@ class Progress:
         if digest(data) != checksum or data.get("identity") != self.identity:
             raise TranslationError("Checkpoint or inputs changed. Check the batch, model, options and patches.")
         self.saved = data["saved"]
+        self.agendas = data.get("agendas", {})
+        self.agenda_counts = data.get("agenda_counts", {})
         self.completed = data["completed"]
         self.history = data["usage_records"]
         self.counts = data["counts"]
@@ -94,6 +98,7 @@ class Progress:
         for prof, report, _, _ in prepared:
             pid = report["id"]
             report["persona_calls"] = self.counts.get(pid, 0)
+            report["agenda_calls"] = self.agenda_counts.get(pid, 0)
             report["rejected_attempts"] = self.rejections.get(pid, [])
             if pid in self.saved:
                 record = self.saved[pid]
@@ -115,6 +120,7 @@ class Progress:
         pid = report["id"] if report else None
         if pid:
             self.counts[pid] = report["persona_calls"]
+            self.agenda_counts[pid] = report["agenda_calls"]
             self.rejections[pid] = report["rejected_attempts"]
             if report["generated"] or passed:
                 self.saved[pid] = {"generated": {k: get_path(prof, k) for k in report["generated"]}}
@@ -124,6 +130,7 @@ class Progress:
                 self.completed.remove(pid)
         state = {
             "identity": self.identity, "saved": self.saved, "completed": self.completed,
+            "agendas": self.agendas, "agenda_counts": self.agenda_counts,
             "counts": self.counts, "rejections": self.rejections, "usage_records": self.usage_records(),
         }
         state["checksum"] = digest(state)

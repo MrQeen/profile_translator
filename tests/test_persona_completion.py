@@ -451,6 +451,10 @@ class TestPersonaCompletion(unittest.TestCase):
         self.assertFalse(invalid.requests)
         # A previous export without a patch bundle (e.g. v0.1.0) remains intact, too.
         (self.out / "persona_patches.json").rename(self.tmp / "saved.json")
+        with self.assertRaisesRegex(ValueError, "patient_agendas"):
+            self.translate([case], "llm", mock=invalid)
+        self.assertFalse(invalid.requests)
+        (self.out / "patient_agendas.json").rename(self.tmp / "saved_agendas.json")
         for name in ("checkpoint.json", "progress.json"):
             if (self.out / name).exists():
                 (self.out / name).rename(self.tmp / name)

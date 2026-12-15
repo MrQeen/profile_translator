@@ -1,4 +1,4 @@
-"""Per-case narrative completion. Only explicit LLM mode can request new prose."""
+"""Per-case narrative completion. Only explicit LLM mode can request remote prose."""
 from __future__ import annotations
 
 import copy
@@ -7,13 +7,12 @@ import json
 import re
 from pathlib import Path
 
-from . import renderer
 from .llm_reviewer import LLMError
 from .translator import ProfileTranslator, TranslationError, get_path, load_json, set_path
 
 
 PATCH_SCHEMA = "acl_sp_manual_6_seeds/1.0"
-MODES = ("check", "llm", "draft")
+MODES = ("check", "local", "llm", "draft")
 # Match the simulator's two projection modes. These restrictions apply only to
 # the personal narratives, not to the clinician's structured scores in section 3.
 CODE = re.compile(r"\b[a-zA-Z0-9]+_[a-zA-Z0-9_]+\b|salient bottleneck hints", re.I)
@@ -183,8 +182,8 @@ def prepare(profile: dict, translator: ProfileTranslator, patch: dict | None) ->
     result = copy.deepcopy(profile)
     paths = slot_paths(translator.routing)
     digest = basis_hash(profile, translator.routing)
-    report = {"id": profile["id"], "basis_sha256": digest, "missing_before": [], "from_patch": [],
-              "generated": [], "persona_calls": 0, "rejected_attempts": [], "issues": []}
+    report = {"id": profile["id"], "basis_sha256": digest, "missing_before": [], "from_patch": [], "from_local": [],
+              "generated": [], "persona_calls": 0, "agenda_calls": 0, "rejected_attempts": [], "issues": []}
     if patch and patch.get("basis_sha256", digest) != digest:
         raise TranslationError(f"{profile['id']}: patch belongs to a different structured profile")
     for key in paths:
@@ -204,11 +203,22 @@ def prepare(profile: dict, translator: ProfileTranslator, patch: dict | None) ->
     return result, report
 
 
-def complete(profile: dict, translator: ProfileTranslator, report: dict, *, allow_llm: bool,
+def complete(profile: dict, translator: ProfileTranslator, report: dict, *, allow_llm: bool, allow_local: bool = False,
              notify=lambda message: None):
     paths = slot_paths(translator.routing)
     blanks = [k for k in paths if missing(get_path(profile, k))]
-    if blanks and allow_llm:
+    if blanks and allow_local:
+        from .local_persona import fill_candidates
+        candidates = fill_candidates(profile, blanks)
+        for key in blanks:
+            value = candidates.get(key)
+            if not missing(value):
+                errors = problems(profile, key, value)
+                report["issues"].extend(f"{key}:{reason}" for reason in errors)
+                if not errors:
+                    set_path(profile, key, value)
+                    report["from_local"].append(key)
+    elif blanks and allow_llm:
         _generate(profile, blanks, translator, report, notify)
     report["missing_after"] = [k for k in paths if missing(get_path(profile, k))]
     report["issues"].extend(f"{k}:missing" for k in report["missing_after"])
@@ -216,6 +226,7 @@ def complete(profile: dict, translator: ProfileTranslator, report: dict, *, allo
 
 def verify_rendered(profile, translated, section3, routing, audit) -> list[str]:
     """Check the actual Section 3 text and audience before publishing any case."""
+    from . import renderer
     issues = []
     sections = {s["id"]: s for s in section3["sections"]}
     if list(sections) != renderer.SECTION_ORDER or len(section3["sections"]) != len(renderer.SECTION_ORDER):

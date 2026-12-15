@@ -5,7 +5,7 @@ Strata = index-stroke severity (mild / moderate / severe) x VCI level (mild / ma
 of 12; every cell gets exactly N / 12 profiles (exact rejection sampling inside the generator).
 
 Run from the LLM Study workspace root:
-  python -B profile_translator/tools/generate_and_translate.py --n 12 --persona-mode draft
+  python -B profile_translator/tools/generate_and_translate.py --n 12 --persona-mode local --emit-instances
 
 Output (default Output/profile_batch_<N>_seed<seed>/):
   quota_<N>.yaml                 the quota file passed to the generator
@@ -64,19 +64,30 @@ def main(argv=None) -> int:
                     help="Reuse this --out-root's profiles and resume the online translation, without resampling.")
     ap.add_argument("--with-persona", action="store_true", help="pass --with-persona to the generator (Stage 2)")
     ap.add_argument("--llm-mode", choices=("off", "auto"), default=None,
-                    help="Term lookup mode. Offline unless persona LLM completion is requested.")
-    ap.add_argument("--persona-mode", choices=("check", "llm", "draft"), default="check",
-                    help="Require complete narratives (default), request LLM completion, or allow drafts.")
+                    help="Offline unless LLM completion or LLM agenda summarisation is requested.")
+    ap.add_argument("--persona-mode", choices=("check", "local", "llm", "draft"), default="check",
+                    help="Check narratives (default), fill blanks locally or online, or allow drafts.")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--agenda-mode", choices=("local", "llm"), default="local",
+                       help="Use local rules or send the nine synthetic narratives to OpenRouter for up to five priorities.")
+    group.add_argument("--no-agenda", action="store_true", help="Omit private priorities for legacy exports.")
+    group.add_argument("--agendas", type=Path, help="Reviewed patient_agendas.json for the same complete cases.")
+    ap.add_argument("--scenario", help="Translator scenario name or scenario JSON path.")
     ap.add_argument("--patches", type=Path, help="Previously reviewed per-case nine-field patch file")
     ap.add_argument("--include-unpatched", action="store_true",
                     help="Allow LLM completion of input cases absent from --patches.")
     ap.add_argument("--emit-instances", action="store_true", help="also write full patient/therapist TXT")
     args = ap.parse_args(argv)
-    if args.persona_mode == "llm" and args.llm_mode == "off":
-        ap.error("--persona-mode llm cannot run with --llm-mode off")
-    if args.resume and (not args.out_root or args.persona_mode != "llm"):
-        ap.error("--resume requires --out-root and --persona-mode llm")
-    args.llm_mode = args.llm_mode or ("auto" if args.persona_mode == "llm" else "off")
+    online = args.persona_mode == "llm" or args.agenda_mode == "llm"
+    if online and args.llm_mode == "off":
+        ap.error("LLM completion and agenda drafting cannot run with --llm-mode off")
+    if args.agenda_mode == "llm" and args.persona_mode == "draft":
+        ap.error("--agenda-mode llm requires a formal export")
+    if args.persona_mode == "local" and not online and args.llm_mode == "auto":
+        ap.error("--persona-mode local requires --llm-mode off")
+    if args.resume and (not args.out_root or not online):
+        ap.error("--resume requires --out-root and either --persona-mode llm or --agenda-mode llm")
+    args.llm_mode = args.llm_mode or ("auto" if online else "off")
 
     if args.n <= 0 or args.n % len(CELLS):
         ap.error(f"--n must be a positive multiple of {len(CELLS)} so every stratum cell gets the same number")
@@ -129,6 +140,14 @@ def main(argv=None) -> int:
         tr_cmd.append("--include-unpatched")
     if args.emit_instances:
         tr_cmd.append("--emit-instances")
+    if args.scenario:
+        tr_cmd.extend(["--scenario", args.scenario])
+    if args.no_agenda:
+        tr_cmd.append("--no-agenda")
+    if args.agendas:
+        tr_cmd.extend(["--agendas", str(args.agendas)])
+    if args.agenda_mode == "llm":
+        tr_cmd.extend(["--agenda-mode", "llm"])
     retval = run(tr_cmd, allow_incomplete=True)
     report = trans_dir / "completeness_report.json"
     if not report.is_file():
@@ -143,6 +162,10 @@ def main(argv=None) -> int:
         "with_persona": args.with_persona, "llm_mode": args.llm_mode,
         "persona_mode": args.persona_mode, "ready": quality["ready"],
         "missing_before": quality["missing_before"], "missing_after": quality["missing_after"],
+        "filled_locally": quality["filled_locally"], "patient_agendas": quality["patient_agendas"],
+        "distinct_patient_agendas": quality["distinct_patient_agendas"],
+        "agenda_mode": quality["agenda_mode"], "agenda_calls": quality["agenda_calls"],
+        "agenda_items": quality["agenda_items"],
         "persona_calls": quality["persona_calls"], "failed_profiles": quality["failed_profiles"],
         "not_processed": quality["not_processed"],
         "profiles_written": len(files), "section3_files": section3,

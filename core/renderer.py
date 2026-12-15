@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-from . import scale_templates
+from . import agenda, persona, scale_templates
 from .translator import case_content, get_path, humanize_key, iter_leaves
 
 SECTION_ORDER = ["3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7"]
@@ -329,7 +329,9 @@ THERAPIST_RULES = [
 ]
 
 
-def render_patient(translated: dict, scenario: dict, routing: dict) -> str:
+def render_patient(translated: dict, scenario: dict, routing: dict, *,
+                   agenda_items: list[str] | None = None) -> str:
+    """Use supplied priorities, derive them from a full account, or pass [] to omit the block."""
     ref = PatientRef(translated)
     sections = build_sections(translated, routing, ref)
     if ref.has_name:
@@ -351,6 +353,11 @@ def render_patient(translated: dict, scenario: dict, routing: dict) -> str:
     extra = p.get("rules") or []
     if extra:
         lines += ["", "[Activity rules]"] + _bullets(ref.fill(r) for r in extra)
+    if agenda_items is None and all(not persona.missing(get_path(translated, key))
+                                    for key in persona.slot_paths(routing)):
+        agenda_items = agenda.compose(translated)
+    if agenda_items:
+        lines += ["", agenda.render(agenda_items)]
     lines += ["", "# 5 Session", "", "[Output]",
               "The conversation so far is supplied with speaker labels that identify who said each line. Return only "
               f"your next turn: {ref.possessive} actual spoken words, without a speaker label, quotation marks, stage "

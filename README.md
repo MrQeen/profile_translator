@@ -2,9 +2,9 @@
 
 把 `synthetic_profile_generator/output/profile/` 下的单病例合成 PSCI profile JSON，转换为保留临床字段结构的译文 JSON 和提示词第 3 节（Patient profile）的结构化 JSON，让不同尺寸的 LLM（gpt-4o、DeepSeek-R1、Qwen3-8B/9B 等）都能读懂临床与功能边界并扮演标准化患者（SP）。
 
-**默认病例输出**包括译文 JSON 和提示词第 3 节的 JSON。完整 `patient.txt` / `therapist.txt` / `manifest.json` 保留为可选开关 `--emit-instances`，可被 `patient_simulator` 直接装载。
+**正式导出**包括译文 JSON、第 3 节 JSON、九项叙述补丁及患者专属的个人意愿。每例最多五条，条数由档案内容决定。加 `--emit-instances` 会同时生成 `patient.txt`、`therapist.txt` 与 `manifest.json`，可被 `patient_simulator` 直接装载。
 
-- 上游契约：`synthetic_profile_generator` 2.0.0（`engine/dag_sampler.py::FIELD_VALUES`，`engine/validators.py` 的体征常量，`evidence_bank.yaml` 2.0.0）。
+- 上游已核对 `synthetic_profile_generator` 2.0.1 的七板块 JSON、`engine/dag_sampler.py::FIELD_VALUES`、`engine/validators.py` 的体征常量和 `evidence_bank.yaml` 2.0.1。
 - 下游契约：`patient_simulator/core/instances.py::load_instances`（manifest 版本字符串、`id` / `category` / `mode` / `max_rounds`、两个 SHA-256、`therapist.txt` 末尾唯一的 `[Opening utterance]` 单段）。
 - 本模块只读上游与下游，不修改 `synthetic_profile_generator/`、`patient_simulator/`、`AGENTS.md`、`README.md`、`memory.md`。
 - 词典初版短语由 Claude 根据生成器定义撰写，**尚未经临床专家审定**；`status` 为 `seed_v0.1.0`。
@@ -12,6 +12,43 @@
 架构图：[architecture.svg](architecture.svg)
 
 本仓库包含翻译器源码、配置、词典、场景和测试。运行下文的完整生成与测试流程时，请将仓库目录命名为 `profile_translator`，并将 `synthetic_profile_generator` 和 `patient_simulator` 放在同一工作区。文中的 `Output/` 一键脚本与历史归档路径适用于原工作区。
+
+## 离线补空与 Patient Agenda（2026-12-15）
+
+从工作区根目录运行。只用合成档案。每次选择新的输出目录。以下流程需要同级生成器及其依赖 PyYAML。
+
+```powershell
+# 从零生成 12 个分层病例，补缺并生成双角色提示
+python -B profile_translator/tools/generate_and_translate.py --n 12 --seed 20261215 --persona-mode local --emit-instances --out-root Output/agenda_demo
+
+# 已有合成档案时，直接指定单例、批次 JSON 或原始单例所在目录
+python -B profile_translator/translate.py --input Output/agenda_demo/profiles --persona-mode local --emit-instances --output Output/agenda_second_export
+
+# 复核后换场景。将两份 JSON 作为输入，保持同一患者的九项叙述与个人意愿
+python -B profile_translator/translate.py --input Output/agenda_demo/profiles --patches Output/agenda_demo/translated/persona_patches.json --agendas Output/agenda_demo/translated/patient_agendas.json --scenario smart_goal_s5 --llm-mode off --emit-instances --output Output/agenda_smart
+```
+
+1. **生成器负责结构化档案。** 一键脚本先运行 `synthetic.py`，再把 `profiles/` 交给 Translator。推荐从 Stage 1 开始，省略 `--with-persona`。单独使用生成器的 `--role-prompts-dir` 会走生成器自己的渲染器，跳过这里的补缺和个人意愿。
+2. **Translator 只补九项叙述的空白。** `--persona-mode local` 先应用可选的 `--patches`，再用生成器的离线模板起草缺项，通过本模块的文本检查后导出。已有非空内容、临床数值和原始文件保持原样。既有主诉若含第一人称等不合规内容，查看 `completeness_report.json`。不要用模板生成的内容替换人工确认的叙述。局部补缺后仍需核对新旧叙述是否一致。
+3. **个人意愿按档案内容确定条数。** 默认 `--agenda-mode local` 用[本地规则](core/agenda.py) 结合康复目标、担忧、日常活动、家人参与和已有偏好提炼 **0 到 5 条**。没有依据时保存 `items: []`，省略整段。患者可在谈话中自然流露这些意愿，也可完全不提。英文模板可能重复，特殊句式和指代需要复核。报告中的 `agenda_items` 记录意愿条数，`distinct_patient_agendas` 统计不同的意愿组合数。
+4. **复核和复用。** 正式导出的 `patient_agendas.json` 可单独查看。要调整内容，可另存副本，只编辑对应病例的 `items` 英文列表，再用 `--agendas` 读入。按 ID 及包含九项叙述的原始档案 SHA-256 核对，换场景时保留同一份内容。用 `--no-agenda` 可复现旧版提示。缺项草稿不生成个人意愿，正式校验未过时不发布整批实例。
+5. **可见性。** `[Patient Agenda]` 只出现在 `patient.txt` 第 4 节末尾，独立于通则和第 3 节。治疗师收不到该段。模拟器使用原始提示时请保留默认方法，工作台选 `direct_prompt`。会整体替换第 4 节的 `sp_guidance` 等方法也会移除个人意愿。
+
+## 可选的 API 归纳
+
+显式指定 `--agenda-mode llm` 后，程序先检查九项叙述和第 3 节，随后逐例调用配置中的 OpenRouter 起草模型。模型总结这个人希望保留、重新做到或担心失去的事，合并相近意愿，最多五条，不要求达到固定数量。每条为一行英文。输出超限、重复或格式错误时，按 `max_repair_rounds` 限次重试，仍不合格会阻止正式导出。
+
+**仅限可外发的合成档案，会产生 API 费用。** 意愿请求包含九项合成叙述的正文，不附加病例编号、姓名字段、评分、场景、来源记录或其他字段。使用前请确认九项正文也不含个人标识和受限材料。只开启 `--persona-mode llm` 时，意愿仍在本地生成。
+
+```powershell
+# 先用生成器模板离线补缺，再用 API 归纳意愿。请使用新的输出目录
+python -B profile_translator/tools/generate_and_translate.py --n 12 --seed 20261215 --persona-mode local --agenda-mode llm --emit-instances --out-root Output/agenda_api
+
+# 原始档案已有补丁时，仅请求意愿归纳
+python -B profile_translator/translate.py --input Output/agenda_demo/profiles --patches Output/agenda_demo/translated/persona_patches.json --agenda-mode llm --llm-mode auto --emit-instances --output Output/agenda_from_patches
+```
+
+意愿模型与叙述模型可独立启用。在线模式自动选择 `--llm-mode auto`，显式 `off` 会阻止模型请求。报告中的 `agenda_calls` 单独记录归纳调用次数，费用并入 `usage_summary.json`。运行中断时，在原命令末尾加 `--resume` 可复用已保存的意愿，空列表也会复用。跨场景请重放导出的 `--patches` 和 `--agendas`，再次请求模型可能产生不同结果。
 
 ## 在线生成与断点续跑（2026-12-13）
 
@@ -36,6 +73,7 @@
 | 选项 | 行为 |
 |---|---|
 | `--persona-mode check`（默认） | 先按 ID 应用可选的 `--patches`，再检查九项。缺项或冲突时阻止整批正式导出。 |
+| `--persona-mode local` | 在本地补九项中的缺项，默认离线。另加 `--agenda-mode llm` 时联网归纳意愿。 |
 | `--persona-mode llm --llm-mode auto` | 仅向配置的 OpenRouter 起草模型请求缺少的项。每个缺项病例合并成一次结构化请求，未通过校验最多再试 `max_repair_rounds` 次。会产生费用。 |
 | `--persona-mode draft --llm-mode off` | 离线查看不完整档案，保留旧的空行省略规则。检查结果仍写入报告，草稿不生成正式补丁。 |
 
@@ -44,7 +82,7 @@
 ### 输入与保护
 
 - 九项以 `spec/field_routing.json` 中登记的 0C 字段为准。缺键、null、空字符串和纯空白均算缺项。可选称呼不计入。已有非空值逐字保留，遇到补丁冲突、非字符串、多行、占位值、内部编码、第一人称主诉或部分明显的照护与活动矛盾时报告问题，交由人工处理。
-- 人物请求仅含必要的合成结构化特征和目标字段名，不发送病例编号、姓名、原有个案文本、控制提示或来源记录。补部分字段时，模型看不到已有自由文本，须复核新旧内容的一致性。此处的自动检查不构成临床验证，也不替代后续独立评审。
+- 九项补缺请求仅含必要的合成结构化特征和目标字段名，不发送病例编号、姓名、原有个案文本、控制提示或来源记录。补部分字段时，模型看不到已有自由文本，须复核新旧内容的一致性。单独开启的意愿归纳请求会读取九项合成叙述。自动检查不构成临床验证，也不替代后续独立评审。
 - `--patches` 接受 `acl_sp_manual_6_seeds/1.0` 的 `profiles` 列表。每项有 `id` 及 `patch`，使用扁平的完整字段路径。可提供部分键。导出的补丁另带 `basis_sha256`，重读时核对结构化输入，防止不同批次同一 ID 串用。旧补丁缺少此摘要时只能按 ID 核对。
 - LLM 模式下，若补丁只覆盖部分待补病例，默认在调用前停止。请缩小输入范围。仅在确实要补完其余输入时加 `--include-unpatched`。没有提供补丁时，输入中的全部缺项病例均在请求范围内。
 - 新建批次用独立输出目录。已有正式或部分补丁时，程序默认拒绝覆盖。未完成批次可用已有断点恢复。要复用请把之前的补丁作为 `--patches` 输入，另选 `--output`。只处理合成资料。不要把原始 120 人目录当作开发集自动补全。
@@ -62,6 +100,8 @@
 |---|---|---|
 | 病例译文 | `output/translated_profiles/<case>.translated.json` | 病例编号、分层、七个临床板块，以及可选的生活习惯、具体事件、心态和交往方式。旧输入中的审阅、生成和来源元数据会在转换前移除 |
 | **第 3 节 JSON（默认）** | `output/section3/<case>.section3.json` | 见下 |
+| 个案文本 | `output/persona_patches.json` | 正式导出的九项叙述，可用 `--patches` 重放 |
+| 患者个人意愿 | `output/patient_agendas.json` | 每例最多五条私有意愿，按 ID 和档案摘要绑定。报告含本地补缺数、意愿来源和段落 SHA-256 |
 | B 角色实例（可选） | `output/instances/<instance_id>/patient.txt`、`therapist.txt` | `--emit-instances` 时生成，5 节结构 |
 | B 清单（可选） | `output/instances/manifest.json` | `therapist_sha256`、`patient_sha256` 等 |
 
@@ -81,7 +121,7 @@
 }
 ```
 
-每个 item 是一条 `- label: text` 条目，只包含显示标签与病例文本。拼成文本时：患者提示词放 `intro.shared` + `intro.patient_only` 与 3.1-3.7；治疗师提示词只放 `intro.shared` 与 `audience == "shared"` 的 3.1-3.3。第 3 节 JSON 与 TXT 用同一套条目生成，测试逐行核对两者一致。所有输出都只由 `translated.json`（TXT 另加 `spec/scenarios/*.json`）确定性生成，UTF-8、LF 换行。
+每个 item 是一条 `- label: text` 条目，只包含显示标签与病例文本。患者提示词放 `intro.shared` + `intro.patient_only` 与 3.1-3.7。治疗师提示词只放 `intro.shared` 与 `audience == "shared"` 的 3.1-3.3。第 3 节 JSON 与 TXT 用同一套条目生成，测试逐行核对两者一致。角色提示还使用场景和可选的个人意愿，文件为 UTF-8、LF 换行。
 
 ### 角色可见性
 
