@@ -65,13 +65,19 @@ def main(argv=None) -> int:
     ap.add_argument("--with-persona", action="store_true", help="pass --with-persona to the generator (Stage 2)")
     ap.add_argument("--llm-mode", choices=("off", "auto"), default=None,
                     help="Offline unless LLM completion or LLM agenda summarisation is requested.")
+    ap.add_argument("--provider", choices=("auto", "openai", "openrouter"), default="auto",
+                    help="LLM provider when online: auto-detect OPENAI_API_KEY then OPENROUTER_API_KEY.")
     ap.add_argument("--persona-mode", choices=("check", "local", "llm", "draft"), default="check",
                     help="Check narratives (default), fill blanks locally or online, or allow drafts.")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--agenda-mode", choices=("local", "llm"), default="local",
-                       help="Use local rules or send the nine synthetic narratives to OpenRouter for up to five priorities.")
+                       help="Use local rules or send the nine synthetic narratives to OpenAI/OpenRouter for up to five priorities.")
     group.add_argument("--no-agenda", action="store_true", help="Omit private priorities for legacy exports.")
     group.add_argument("--agendas", type=Path, help="Reviewed patient_agendas.json for the same complete cases.")
+    ap.add_argument("--bundle-out", type=Path, default=None,
+                    help="Also write the consolidated single-JSON bundle (psci_profile_bundle/1.0) to this file.")
+    ap.add_argument("--single-json", "--single-json-only", dest="single_json_only", action="store_true",
+                    help="Emit only the consolidated single-JSON bundle inside translated/ (or --bundle-out).")
     ap.add_argument("--scenario", help="Translator scenario name or scenario JSON path.")
     ap.add_argument("--patches", type=Path, help="Previously reviewed per-case nine-field patch file")
     ap.add_argument("--include-unpatched", action="store_true",
@@ -131,7 +137,7 @@ def main(argv=None) -> int:
         sys.exit(f"stratum counts differ from the quota: {dict(counts)}")
 
     tr_cmd = [sys.executable, "-B", "-u", str(TRANSLATOR), "--input", str(prof_dir), "--output", str(trans_dir),
-              "--llm-mode", args.llm_mode, "--persona-mode", args.persona_mode]
+              "--llm-mode", args.llm_mode, "--provider", args.provider, "--persona-mode", args.persona_mode]
     if args.resume and checkpoint.exists():
         tr_cmd.append("--resume")
     if args.patches:
@@ -148,14 +154,28 @@ def main(argv=None) -> int:
         tr_cmd.extend(["--agendas", str(args.agendas)])
     if args.agenda_mode == "llm":
         tr_cmd.extend(["--agenda-mode", "llm"])
+    bundle_target = (args.bundle_out if args.bundle_out.is_absolute() else WORKSPACE / args.bundle_out) if args.bundle_out else None
+    if bundle_target is not None:
+        tr_cmd.extend(["--bundle-out", str(bundle_target)])
+    if args.single_json_only:
+        tr_cmd.append("--single-json-only")
     retval = run(tr_cmd, allow_incomplete=True)
-    report = trans_dir / "completeness_report.json"
-    if not report.is_file():
-        sys.exit("No completeness report. Translation failed.")
-    quality = json.loads(report.read_text(encoding="utf-8"))
-
-    section3 = len(list((trans_dir / "section3").glob("*.section3.json")))
-    usage = json.loads((trans_dir / "usage_summary.json").read_text(encoding="utf-8"))
+    if args.single_json_only:
+        bfile = bundle_target or (trans_dir / (f"{json.loads(files[0].read_text(encoding='utf-8'))['id'].lower().replace('-', '_')}.bundle.json"
+                                               if len(files) == 1 else "translated_bundle.json"))
+        if not bfile.is_file():
+            sys.exit("No consolidated bundle written. Translation failed.")
+        bdoc = json.loads(bfile.read_text(encoding="utf-8"))
+        quality = bdoc["completeness"]
+        usage = bdoc["usage"]
+        section3 = len(bdoc["cases"]) if quality["ready"] else 0
+    else:
+        report = trans_dir / "completeness_report.json"
+        if not report.is_file():
+            sys.exit("No completeness report. Translation failed.")
+        quality = json.loads(report.read_text(encoding="utf-8"))
+        section3 = len(list((trans_dir / "section3").glob("*.section3.json")))
+        usage = json.loads((trans_dir / "usage_summary.json").read_text(encoding="utf-8"))
     summary = {
         "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "n": args.n, "per_cell": per_cell, "seed": args.seed, "population_mode": args.population_mode,
@@ -181,7 +201,7 @@ def main(argv=None) -> int:
     money = "N/A" if cost is None else f"${cost:.6f} USD"
     if cost is not None and usage.get("cost_reported_calls", 0) < usage.get("api_calls", 0):
         money += f" (subtotal, {usage['cost_reported_calls']}/{usage['api_calls']} calls reported cost)"
-    print(f"TOTAL COST for this batch: {money} | OpenRouter API calls: {usage.get('api_calls', 0)} "
+    print(f"TOTAL COST for this batch: {money} | LLM API calls: {usage.get('api_calls', 0)} "
           f"(profile_translator); synthetic_profile_generator: no API calls", flush=True)
     if retval or (not quality["ready"] and args.persona_mode != "draft"):
         return 2

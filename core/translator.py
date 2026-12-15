@@ -155,27 +155,54 @@ class DictionaryStore:
 
 def load_generator_vocabulary(workspace: Path) -> dict[str, set]:
     """Read FIELD_VALUES from dag_sampler.py and the residual-sign constants from validators.py without importing
-    the generator (so PyYAML is not needed). Only top-level constant assignments and loops are evaluated."""
-    engine = Path(workspace) / "synthetic_profile_generator" / "engine"
-    ns: dict = {"frozenset": frozenset, "set": set}
-    for name in ("validators.py", "dag_sampler.py"):
-        tree = ast.parse((engine / name).read_text(encoding="utf-8"))
-        for node in tree.body:
-            ok = False
-            if isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                ok = all(isinstance(t, ast.Name) and t.id.isupper() for t in targets)
-            elif isinstance(node, ast.For):
-                ok = isinstance(node.target, ast.Name) and node.target.id.startswith("_")
-            if not ok:
-                continue
-            try:
-                exec(compile(ast.Module(body=[node], type_ignores=[]), name, "exec"), {"__builtins__": {}}, ns)
-            except Exception:  # noqa: BLE001 - constants depending on other code are skipped
-                continue
-    vocab = {k: set(v) for k, v in ns["FIELD_VALUES"].items()}
-    signs = set(ns.get("ANY_FOCAL_SIGNS", set())) | {"none_significant"}
-    vocab["2_stroke_severity_course.residual_physical_signs"] = signs
+    the generator (so PyYAML is not needed). When paired with the public demo generator (demo_profiles.py, without
+    dag_sampler.py), extract all Tier 2 values produced by demo_profiles plus the shipped clinical dictionary."""
+    ws = Path(workspace)
+    engine = ws / "synthetic_profile_generator" / "engine"
+    if (engine / "validators.py").is_file() and (engine / "dag_sampler.py").is_file():
+        ns: dict = {"frozenset": frozenset, "set": set}
+        for name in ("validators.py", "dag_sampler.py"):
+            tree = ast.parse((engine / name).read_text(encoding="utf-8"))
+            for node in tree.body:
+                ok = False
+                if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    ok = all(isinstance(t, ast.Name) and t.id.isupper() for t in targets)
+                elif isinstance(node, ast.For):
+                    ok = isinstance(node.target, ast.Name) and node.target.id.startswith("_")
+                if not ok:
+                    continue
+                try:
+                    exec(compile(ast.Module(body=[node], type_ignores=[]), name, "exec"), {"__builtins__": {}}, ns)
+                except Exception:  # noqa: BLE001 - constants depending on other code are skipped
+                    continue
+        vocab = {k: set(v) for k, v in ns["FIELD_VALUES"].items()}
+        signs = set(ns.get("ANY_FOCAL_SIGNS", set())) | {"none_significant"}
+        vocab["2_stroke_severity_course.residual_physical_signs"] = signs
+        return vocab
+
+    spec_dir = Path(__file__).resolve().parents[1] / "spec"
+    routing = load_json(spec_dir / "field_routing.json")
+    dictionary = load_json(spec_dir / "clinical_sp_dictionary.json")
+    vocab = {
+        path: set((dictionary.get("entries", {}).get(path) or {}).keys())
+        | set(dictionary.get("sentinels", {}).get(path, []))
+        for path, rule in routing["fields"].items()
+        if rule.get("tier") == "2"
+    }
+    demo_file = engine / "demo_profiles.py"
+    if demo_file.is_file():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_spg_demo_profiles", demo_file)
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            for prof in mod.generate_profiles(64, 42):
+                for block in SECTION_KEYS:
+                    for path, val in iter_leaves(prof.get(block, {}), block):
+                        if routing["fields"].get(path, {}).get("tier") == "2":
+                            items = val if isinstance(val, list) else [val]
+                            vocab.setdefault(path, set()).update(v for v in items if isinstance(v, str))
     return vocab
 
 
@@ -214,7 +241,8 @@ def get_path(root: dict, path: str, default=None):
 
 class ProfileTranslator:
     def __init__(self, routing: dict, store: DictionaryStore, *, llm_mode: str = "off", reviewer=None,
-                 drafter_model: str = "", verifier_model: str = "", allow_unresolved: bool = False):
+                 drafter_model: str = "", verifier_model: str = "", allow_unresolved: bool = False,
+                 provider: str | None = None):
         if llm_mode not in ("auto", "off"):
             raise ValueError("llm_mode must be 'auto' or 'off'")
         self.routing = routing
@@ -227,6 +255,12 @@ class ProfileTranslator:
         self.drafter_model = drafter_model
         self.verifier_model = verifier_model
         self.allow_unresolved = allow_unresolved
+        if provider:
+            self.provider = provider
+        elif llm_mode == "auto" and reviewer is not None:
+            self.provider = getattr(reviewer.client, "provider", "openrouter")
+        else:
+            self.provider = "offline"
         self.api_calls = 0
         self.usage_records: list[dict] = []
 
@@ -271,10 +305,11 @@ class ProfileTranslator:
                 record.setdefault("usage", []).extend(calls)
             record.setdefault("review_traces", []).append({"value": value, "ok": result.ok, "trace": result.trace})
             if result.ok:
+                source_tag = f"{self.provider}_self_review" if self.provider in ("openai", "openrouter") else "openrouter_self_review"
                 entry = {
                     "phrase": result.phrase,
                     "status": "auto_verified",
-                    "source": "openrouter_self_review",
+                    "source": source_tag,
                     "drafter_model": self.drafter_model,
                     "verifier_model": self.verifier_model,
                     "created_at_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),

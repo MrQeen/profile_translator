@@ -13,9 +13,10 @@ Examples (run from the LLM Study workspace root):
 from __future__ import annotations
 
 import argparse
-from copy import copy
+from copy import copy, deepcopy
 from contextlib import nullcontext
 import json
+import os
 import sys
 from time import monotonic
 from pathlib import Path
@@ -25,9 +26,10 @@ WORKSPACE = MODULE_DIR.parent
 if str(MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(MODULE_DIR))
 
-from core import agenda, persona, renderer  # noqa: E402
+from core import agenda, bundle, persona, renderer  # noqa: E402
 from core.linter import lint_phrase  # noqa: E402
-from core.llm_reviewer import EvidenceBank, LLMError, OpenRouterClient, SelfReviewer, find_api_key, format_cost_line  # noqa: E402
+from core.llm_reviewer import (DEFAULT_OPENAI_CONFIG, EvidenceBank, LLMError, OpenRouterClient, SelfReviewer,  # noqa: E402
+                               find_api_key, format_cost_line, has_configured_var, is_openrouter_url)
 from core.progress import Progress, exclusive_run, heartbeat  # noqa: E402
 from core.translator import (SECTION_KEYS, DictionaryStore, ProfileTranslator, TranslationError,  # noqa: E402
                              atomic_write_bytes, billing_totals, dump_json_bytes, get_path,
@@ -85,31 +87,86 @@ def collect_profiles(inputs: list[str], *, strict: bool = False) -> list[tuple[s
     return items
 
 
+def resolve_llm_config(config: dict, provider: str | None = None) -> tuple[str, dict, str | None]:
+    """Select OpenAI or OpenRouter credentials and settings.
+
+    Discovery priority (when provider is auto/None):
+    1. Explicit custom `openrouter.api_key_env` (used by unit test fixtures).
+    2. `OPENAI_API_KEY` across environment variables and configured `.env` files
+       (unless `openai.base_url` was explicitly pointed at OpenRouter).
+    3. `OPENROUTER_API_KEY` across environment variables and configured `.env` files.
+    4. Default to OpenAI (`key=None`) when neither credential is set.
+    """
+    paths = config["paths"]
+    env_paths = [ws_path(p) for p in paths.get("env_files", [])]
+    orc = dict(config["openrouter"])
+    oac = {**DEFAULT_OPENAI_CONFIG, **(config.get("openai") or {})}
+    if has_configured_var(env_paths, "OPENAI_MODEL"):
+        model_override = find_api_key(env_paths, "OPENAI_MODEL")
+        if model_override:
+            oac["drafter_model"] = model_override
+            oac["verifier_model"] = model_override
+
+    chosen = (provider or os.environ.get("PROFILE_TRANSLATOR_PROVIDER") or config.get("provider") or "auto").strip().lower()
+    if chosen not in ("auto", "openai", "openrouter"):
+        raise ValueError(f"Unsupported LLM provider {chosen!r}; expected 'auto', 'openai' or 'openrouter'")
+
+    oa_env = oac.get("api_key_env", "OPENAI_API_KEY")
+    or_env = orc.get("api_key_env", "OPENROUTER_API_KEY")
+
+    if chosen == "openai":
+        return "openai", oac, find_api_key(env_paths, oa_env)
+    if chosen == "openrouter":
+        return "openrouter", orc, find_api_key(env_paths, or_env)
+
+    if or_env != "OPENROUTER_API_KEY":
+        return "openrouter", orc, find_api_key(env_paths, or_env)
+    if is_openrouter_url(oac.get("base_url", "")):
+        return "openrouter", orc, find_api_key(env_paths, or_env)
+
+    oa_key = find_api_key(env_paths, oa_env)
+    or_key = find_api_key(env_paths, or_env)
+    if oa_key and (not or_key or oa_key != or_key or has_configured_var(env_paths, oa_env)):
+        return "openai", oac, oa_key
+    if or_key:
+        return "openrouter", orc, or_key
+    return "openai", oac, None
+
+
 def build_translator(config: dict, llm_mode: str, *, transport=None, dictionary_path: Path | None = None,
-                     allow_unresolved: bool = False) -> ProfileTranslator:
+                     allow_unresolved: bool = False, provider: str | None = None) -> ProfileTranslator:
     paths, orc = config["paths"], config["openrouter"]
     routing = load_json(ws_path(paths["field_routing"]))
     store = DictionaryStore(dictionary_path or ws_path(paths["dictionary"]))
     reviewer = None
+    active_provider = "offline"
+    drafter_model = orc["drafter_model"]
+    verifier_model = orc["verifier_model"]
     if llm_mode == "auto":
-        key = find_api_key([ws_path(p) for p in paths["env_files"]], orc.get("api_key_env", "OPENROUTER_API_KEY"))
-        client = OpenRouterClient(key, base_url=orc["base_url"], transport=transport, timeout=orc["timeout_seconds"])
-        reviewer = SelfReviewer(client, EvidenceBank(ws_path(paths["evidence_bank"])),
-                                drafter_model=orc["drafter_model"], verifier_model=orc["verifier_model"],
-                                max_repair_rounds=int(orc["max_repair_rounds"]),
-                                drafter_temperature=float(orc["drafter_temperature"]),
-                                drafter_reasoning_effort=orc.get("drafter_reasoning_effort"),
-                                verifier_reasoning_effort=orc.get("verifier_reasoning_effort"))
+        active_provider, llm_cfg, key = resolve_llm_config(config, provider=provider)
+        drafter_model = llm_cfg["drafter_model"]
+        verifier_model = llm_cfg["verifier_model"]
+        client = OpenRouterClient(key, base_url=llm_cfg["base_url"], transport=transport,
+                                  timeout=llm_cfg["timeout_seconds"], provider=active_provider)
+        eb_path = ws_path(paths["evidence_bank"]) if paths.get("evidence_bank") else None
+        is_or = active_provider == "openrouter"
+        reviewer = SelfReviewer(client, EvidenceBank(eb_path),
+                                drafter_model=drafter_model, verifier_model=verifier_model,
+                                max_repair_rounds=int(llm_cfg["max_repair_rounds"]),
+                                drafter_temperature=float(llm_cfg["drafter_temperature"]),
+                                drafter_reasoning_effort=llm_cfg.get("drafter_reasoning_effort") if is_or else None,
+                                verifier_reasoning_effort=llm_cfg.get("verifier_reasoning_effort") if is_or else None)
     return ProfileTranslator(routing, store, llm_mode=llm_mode, reviewer=reviewer,
-                             drafter_model=orc["drafter_model"], verifier_model=orc["verifier_model"],
-                             allow_unresolved=allow_unresolved)
+                             drafter_model=drafter_model, verifier_model=verifier_model,
+                             allow_unresolved=allow_unresolved, provider=active_provider)
 
 
 def run(inputs: list[str], output: Path, scenario: dict, translator: ProfileTranslator, *,
         id_template: str = "{case}", manifest_version: str = "role-prompts/1", quiet: bool = False,
         emit_instances: bool = False, persona_mode: str = "check", patches_path: Path | None = None,
         include_unpatched: bool = False, resume: bool = False, include_agenda: bool = True,
-        agendas_path: Path | None = None, agenda_mode: str = "local") -> dict:
+        agendas_path: Path | None = None, agenda_mode: str = "local",
+        bundle_out: Path | None = None, single_json_only: bool = False) -> dict:
     """Validate the whole batch before publishing. Incomplete previews require draft mode."""
     if agenda_mode not in ("local", "llm"):
         raise TranslationError("Invalid agenda mode")
@@ -126,13 +183,22 @@ def run(inputs: list[str], output: Path, scenario: dict, translator: ProfileTran
     if agendas_path and not include_agenda:
         raise TranslationError("Cannot combine --agendas and --no-agenda")
     with exclusive_run(output) if online else nullcontext():
-        return _run(inputs, output, scenario, translator, id_template, manifest_version, quiet,
-                    emit_instances, persona_mode, patches_path, include_unpatched, resume, include_agenda,
-                    agendas_path, agenda_mode)
+        summary = _run(inputs, output, scenario, translator, id_template, manifest_version, quiet,
+                       emit_instances, persona_mode, patches_path, include_unpatched, resume, include_agenda,
+                       agendas_path, agenda_mode, bundle_out, single_json_only)
+    if single_json_only and summary.get("bundle_file"):
+        (output / ".run.lock").unlink(missing_ok=True)
+        try:
+            if output.is_dir() and not any(output.iterdir()):
+                output.rmdir()
+        except OSError:
+            pass
+    return summary
 
 
 def _run(inputs, output, scenario, translator, id_template, manifest_version, quiet,
-         emit_instances, persona_mode, patches_path, include_unpatched, resume, include_agenda, agendas_path, agenda_mode):
+         emit_instances, persona_mode, patches_path, include_unpatched, resume, include_agenda,
+         agendas_path, agenda_mode, bundle_out, single_json_only):
     if persona_mode not in persona.MODES:
         raise TranslationError("Invalid persona mode")
     if persona_mode == "llm" and (translator.llm_mode != "auto" or not translator.reviewer):
@@ -179,8 +245,9 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
             raise TranslationError(f"{len(uncovered)} input cases have no matching patch id. Narrow --input "
                                    "or use --include-unpatched to request completion for them too.")
     tdir, idir, sdir = output / "translated_profiles", output / "instances", output / "section3"
-    exports, staged, entries, agendas = [], [], [], []
+    exports, staged, entries, agendas, bundle_cases = [], [], [], [], []
     start_call = len(translator.usage_records)
+    raw_by_id = {raw["id"]: deepcopy(raw) for raw, _, _ in cases}
     # Check the whole input before any model call, including conflicts late in a batch.
     prepared = [(*persona.prepare(raw, translator, patches.get(raw["id"])), case, iid)
                 for raw, case, iid in cases]
@@ -240,7 +307,8 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
                                  allow_local=persona_mode == "local" and not invalid_input,
                                  notify=notify)
                 if "persona_client_unavailable" in report["issues"]:
-                    stopped = "No OpenRouter credentials available to the translator"
+                    prov_lbl = translator.reviewer.client.provider_label if translator.reviewer else "LLM"
+                    stopped = f"No {prov_lbl} credentials available to the translator (set OPENAI_API_KEY or OPENROUTER_API_KEY)"
                 if persona_mode == "draft" or not (invalid_input or report["issues"]):
                     if report["generated"] and not report.get("restored"):
                         # Preserve a paid response even if translation subsequently stops.
@@ -276,7 +344,8 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
                                 or any(text in therapist for text in priorities)):
                             raise agenda.AgendaError("Duplicate or shared Patient Agenda. Check the profile and scenario.")
         except LLMError as exc:
-            stopped = str(exc) if exc.fatal else "OpenRouter request failed"
+            prov_lbl = translator.reviewer.client.provider_label if translator.reviewer else "OpenRouter"
+            stopped = str(exc) if exc.fatal else f"{prov_lbl} request failed"
             report["issues"].append(f"http_{exc.status_code}" if exc.status_code else "model_unavailable")
         except KeyboardInterrupt:
             stopped, interrupted = "interrupted by user", True
@@ -315,9 +384,20 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
             staged.extend([(idir / iid / "patient.txt", patient.encode("utf-8")),
                            (idir / iid / "therapist.txt", therapist.encode("utf-8"))])
             entries.append(renderer.manifest_entry(iid, scenario, patient, therapist, profile_id=pid))
+        patch_record = {"id": pid, "basis_sha256": report["basis_sha256"],
+                        "patch": {k: get_path(prof, k) for k in paths}}
         if not report["issues"]:
-            exports.append({"id": pid, "basis_sha256": report["basis_sha256"],
-                            "patch": {k: get_path(prof, k) for k in paths}})
+            exports.append(patch_record)
+        bundle_cases.append(bundle.build_case_bundle_entry(
+            raw_profile=raw_by_id[pid],
+            completed_profile=deepcopy(prof),
+            translated_profile=translated,
+            section3=sec3,
+            persona_patch=patch_record,
+            agenda_items=priorities,
+            agenda_source=report.get("agenda_source", "off"),
+            completeness_case=report,
+        ))
         if progress:
             progress.save("running", prof, report, passed=True)
         notify(f"{'checkpoint saved' if progress else 'checked'} | {monotonic()-started:.1f}s")
@@ -352,31 +432,58 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
     if stopped:
         quality["stopped_reason"] = stopped
     manifest = None
+    bundle_written: Path | None = None
+    usage_doc = {"profiles": len(cases), **usage}
     if publish:
-        for path, body in staged:
-            atomic_write_bytes(path, body)
-        if emit_instances:
-            manifest = renderer.write_manifest(idir, entries, manifest_version)
-    if ready and persona_mode != "draft":
-        atomic_write_bytes(patch_out, dump_json_bytes({"schema": persona.PATCH_SCHEMA, "profiles": exports}))
-        if agendas:
-            atomic_write_bytes(agenda_out, dump_json_bytes({
-                "schema": agenda.SCHEMA, "audience": "patient_only", "guidance": agenda.GUIDANCE,
-                "profiles": agendas}))
-    elif not ready and progress and exports:
-        # Reuse successful cases explicitly on retry without paying for them twice.
-        atomic_write_bytes(partial_out, dump_json_bytes({"schema": persona.PATCH_SCHEMA, "profiles": exports}))
-    atomic_write_bytes(output / "completeness_report.json", dump_json_bytes(quality))
-    atomic_write_bytes(output / "usage_summary.json", dump_json_bytes({"profiles": len(cases), **usage}))
-    if progress and not stopped:
-        progress.save("completed" if ready else "incomplete")
+        bundle_doc = bundle.build_bundle(
+            bundle_cases,
+            completeness=quality,
+            usage=usage_doc,
+            provider=translator.provider,
+        )
+        bundle_bytes = dump_json_bytes(bundle_doc)
+        if single_json_only:
+            default_name = f"{bundle_cases[0]['case_key']}.bundle.json" if len(bundle_cases) == 1 else "translated_bundle.json"
+            bundle_written = Path(bundle_out) if bundle_out is not None else (output / default_name)
+            atomic_write_bytes(bundle_written, bundle_bytes)
+            if progress:
+                (output / "checkpoint.json").unlink(missing_ok=True)
+                (output / "progress.json").unlink(missing_ok=True)
+        else:
+            for path, body in staged:
+                atomic_write_bytes(path, body)
+            if emit_instances:
+                manifest = renderer.write_manifest(idir, entries, manifest_version)
+            default_bundle = output / "translated_bundle.json"
+            atomic_write_bytes(default_bundle, bundle_bytes)
+            bundle_written = default_bundle
+            if bundle_out is not None and Path(bundle_out).resolve() != default_bundle.resolve():
+                bundle_written = Path(bundle_out)
+                atomic_write_bytes(bundle_written, bundle_bytes)
+    if not (single_json_only and publish):
+        if ready and persona_mode != "draft":
+            atomic_write_bytes(patch_out, dump_json_bytes({"schema": persona.PATCH_SCHEMA, "profiles": exports}))
+            if agendas:
+                atomic_write_bytes(agenda_out, dump_json_bytes({
+                    "schema": agenda.SCHEMA, "audience": "patient_only", "guidance": agenda.GUIDANCE,
+                    "profiles": agendas}))
+        elif not ready and progress and exports:
+            # Reuse successful cases explicitly on retry without paying for them twice.
+            atomic_write_bytes(partial_out, dump_json_bytes({"schema": persona.PATCH_SCHEMA, "profiles": exports}))
+        atomic_write_bytes(output / "completeness_report.json", dump_json_bytes(quality))
+        atomic_write_bytes(output / "usage_summary.json", dump_json_bytes(usage_doc))
+        if progress and not stopped:
+            progress.save("completed" if ready else "incomplete")
     summary = {"profiles": len(cases), "api_calls": usage["api_calls"],
-               "section3_files": len(cases) if publish else 0, "cost_usd": usage["cost_usd"],
+               "section3_files": (0 if single_json_only else len(cases)) if publish else 0, "cost_usd": usage["cost_usd"],
                "patient_agendas": quality["patient_agendas"], "filled_locally": quality["filled_locally"],
                "agenda_calls": quality["agenda_calls"], "agenda_items": quality["agenda_items"],
-               "output": str(output), "ready": ready, "missing_after": quality["missing_after"],
+               "output": str(bundle_written if single_json_only and bundle_written else output),
+               "ready": ready, "missing_after": quality["missing_after"],
                "failed_profiles": quality["failed_profiles"], "not_processed": quality["not_processed"],
                "usage": usage}
+    if bundle_written is not None:
+        summary["bundle_file"] = str(bundle_written)
     if stopped:
         summary["stopped_reason"] = stopped
     if manifest is not None:
@@ -386,7 +493,8 @@ def _run(inputs, output, scenario, translator, id_template, manifest_version, qu
             print("INCOMPLETE: " + ("draft only" if publish else "formal export blocked") +
                   f". See {output / 'completeness_report.json'}", file=sys.stderr)
         print(json.dumps({k: v for k, v in summary.items() if k != "usage"}, ensure_ascii=False))
-        print(format_cost_line(usage), flush=True)
+        cost_label = "OpenAI" if translator.provider == "openai" else "OpenRouter"
+        print(format_cost_line(usage, provider_label=cost_label), flush=True)
     if interrupted:
         raise KeyboardInterrupt
     return summary
@@ -423,14 +531,20 @@ def main(argv=None) -> int:
                     help="Also render full patient.txt / therapist.txt + manifest.json for patient_simulator. "
                          "Default case outputs are translated JSON and section3 JSON.")
     ap.add_argument("--llm-mode", choices=("auto", "off"), default=None)
+    ap.add_argument("--provider", choices=("auto", "openai", "openrouter"), default="auto",
+                    help="LLM provider when --llm-mode auto: auto-detect OPENAI_API_KEY then OPENROUTER_API_KEY.")
     ap.add_argument("--persona-mode", choices=persona.MODES, default="check",
                     help="check (default) blocks incomplete cases. local fills blanks offline. llm sends structured synthetic facts "
                          "to draft missing slots. draft allows incomplete previews.")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--agenda-mode", choices=("local", "llm"), default="local",
-                       help="Derive up to five priorities locally, or use llm to send the nine synthetic narrative fields to OpenRouter.")
+                       help="Derive up to five priorities locally, or use llm to send the nine synthetic narrative fields to OpenAI/OpenRouter.")
     group.add_argument("--no-agenda", action="store_true", help="Omit the private agenda for legacy exports.")
     group.add_argument("--agendas", type=Path, help="Replay reviewed patient_agendas.json for matching complete cases.")
+    ap.add_argument("--bundle-out", type=Path, default=None,
+                    help="Write a consolidated single-JSON bundle (psci_profile_bundle/1.0) with ready-to-splice replacement blocks.")
+    ap.add_argument("--single-json", "--single-json-only", dest="single_json_only", action="store_true",
+                    help="Emit only the consolidated single-JSON bundle without creating multi-folder outputs.")
     ap.add_argument("--patches", type=Path, help="Apply case-specific free text before checking completeness.")
     ap.add_argument("--resume", action="store_true",
                     help="Continue from checkpoint.json in the same --output with the same cases and options.")
@@ -451,14 +565,15 @@ def main(argv=None) -> int:
         configured_mode = "auto" if d["llm_mode"] == "on" else d["llm_mode"]
         mode = args.llm_mode or ("auto" if args.agenda_mode == "llm" else
                                  "off" if args.persona_mode == "local" else configured_mode)
-        translator = build_translator(config, mode, allow_unresolved=args.allow_unresolved)
+        translator = build_translator(config, mode, allow_unresolved=args.allow_unresolved, provider=args.provider)
+        bundle_out = ws_path(args.bundle_out) if args.bundle_out else None
         summary = run(args.input or [config["paths"]["input"]], ws_path(args.output or config["paths"]["output"]),
                       scenario, translator, id_template=args.instance_id_template or d["instance_id_template"],
                       manifest_version=d["manifest_version"], emit_instances=args.emit_instances,
                       persona_mode=args.persona_mode, patches_path=ws_path(args.patches) if args.patches else None,
                       include_unpatched=args.include_unpatched, resume=args.resume,
                       include_agenda=not args.no_agenda, agendas_path=ws_path(args.agendas) if args.agendas else None,
-                      agenda_mode=args.agenda_mode)
+                      agenda_mode=args.agenda_mode, bundle_out=bundle_out, single_json_only=args.single_json_only)
         if summary.get("stopped_reason") or (not summary["ready"] and args.persona_mode != "draft"):
             return 2
     except KeyboardInterrupt:

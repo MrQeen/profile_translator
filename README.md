@@ -1,8 +1,64 @@
 # profile_translator v0.1.0
 
-把 `synthetic_profile_generator/output/profile/` 下的单病例合成 PSCI profile JSON，转换为保留临床字段结构的译文 JSON 和提示词第 3 节（Patient profile）的结构化 JSON，让不同尺寸的 LLM（gpt-4o、DeepSeek-R1、Qwen3-8B/9B 等）都能读懂临床与功能边界并扮演标准化患者（SP）。
+把 `synthetic_profile_generator` 生成的合成 PSCI 患者档案 JSON，转换为保留临床字段结构的译文 JSON、提示词第 3 节（Patient profile）结构化 JSON，以及**可直接替换进场景模板的单文件汇总 JSON（`psci_profile_bundle/1.0`）**，让不同尺寸的 LLM（gpt-4o、DeepSeek-R1、Qwen3-8B/9B 等）都能读懂临床与功能边界并扮演标准化患者（SP）。
 
-**正式导出**包括译文 JSON、第 3 节 JSON、九项叙述补丁及患者专属的个人意愿。每例最多五条，条数由档案内容决定。加 `--emit-instances` 会同时生成 `patient.txt`、`therapist.txt` 与 `manifest.json`，可被 `patient_simulator` 直接装载。
+## 一键生成单文件汇总 JSON（`psci_profile_bundle/1.0`，2026-12-15）
+
+配置好 `OPENAI_API_KEY`（或在已有环境中配置 `OPENROUTER_API_KEY`）后，一条命令即可调用生成器采样新患者、用双 LLM 模式补全九项个人叙述与患者个人意愿（`[Patient Agenda]`），并自动清理中间文件，只输出**一个**整合好的 `.json` 文件：
+
+```powershell
+# 1. 在项目根目录创建 .env（或在终端环境变量中设置）：
+#    OPENAI_API_KEY=your_openai_api_key_here
+#    （可选：设置 OPENAI_MODEL=gpt-4o 指定 OpenAI 模型；也兼容 OPENROUTER_API_KEY）
+
+# 2. 一键生成 1 个全新合成患者并输出单个汇总 JSON（默认写到 output/syn_0001_profile_bundle.json）
+python -B profile_translator/tools/generate_one_bundle.py
+
+# 指定随机种子与输出路径
+python -B profile_translator/tools/generate_one_bundle.py --seed 20261215 --out output/patient_bundle.json
+
+# 离线模式测试（不调用 API，使用本地模板生成单个汇总 JSON）
+python -B profile_translator/tools/generate_one_bundle.py --seed 42 --persona-mode local --out output/offline_bundle.json
+
+# 已有原始 Stage-1 档案时，直接用 translate.py 导出单文件 JSON
+python -B profile_translator/translate.py --input path/to/raw.json --persona-mode llm --agenda-mode llm --single-json --bundle-out output/single_bundle.json
+```
+
+### 单文件 JSON 结构（`schema: "psci_profile_bundle/1.0"`）
+
+无论是单病例（`--n 1`）还是多病例（`--n N`），顶层始终包含统一的 `cases` 数组供批处理脚本遍历；当 `profile_count == 1`（`single_profile == true`）时，还会把该病例的核心字段直接提升到顶层，方便场景替换脚本直接读取 `bundle["replacement"]`：
+
+- `schema`: `"psci_profile_bundle/1.0"`
+- `provider`: `"openai"` | `"openrouter"` | `"offline"`
+- `profile_count` / `single_profile`: 病例数量与是否为单病例包
+- `replacement`（单病例顶层 & `cases[i].replacement`，与 Finalized Scenarios 完全对齐的即插即用 Markdown 块）：
+  - `patient_section3_markdown`: 完整的 `# 3 Patient profile\n\n...` 文本块（含 Finalized Scenarios 导语、`3.1`–`3.3 (background for the role)`、`3.4`–`3.7 (patient only)`，以及当存在 `persona_instantiation` 日常习惯/锚点事件时的 `3.8 Personal routines, experiences and interaction style (patient only)`），可直接替换 `patient.txt` 中 `# 3 Patient profile` 至 `# 4 Patient rules` 之前的内容。
+  - `patient_agenda_markdown`: 完整的 `[Patient Agenda]\n...` 文本块（0 条意愿时为空字符串 `""`），可直接替换 `patient.txt` 第 4 节末尾 `[Patient Agenda]` 至 `# 5 Session` 之前的内容。
+  - `therapist_section3_markdown`: 完整的治疗师端 `# 3 Patient profile\n\n...` 文本块（治疗师导语 + 共享的 `3.1`–`3.3`），可直接替换 `therapist.txt` 中 `# 3 Patient profile` 至 `# 4 Therapist rules` 之前的内容。
+  - `anchors`: 精确替换边界标记（`patient_section3`、`patient_agenda`、`therapist_section3` 的 `start_heading` 与 `before_heading`）。
+  - `hashes`: `agenda_sha256`（与 `Finalized Scenarios/manifest.json` 计算口径完全一致）、`patient_section3_sha256`、`therapist_section3_sha256`。
+  - Python 辅助函数：`core.bundle.splice_scenario_prompts(patient_txt, therapist_txt, bundle["replacement"])` 可直接完成 `patient.txt` 与 `therapist.txt` 的无损替换，`core.bundle.compute_finalized_manifest_hashes(patient_txt, therapist_txt)` 可直接重算 `manifest.json` 所需的哈希。
+- `patient_agenda`: `{"guidance": ..., "items": [...], "count": ..., "basis_sha256": ..., "agenda_sha256": ...}`
+- `persona_patch`: 九项个人叙述补丁（`id`、`basis_sha256`、`patch`）
+- `section3`: 结构化 `section3/1` JSON（`intro`、`visibility`、`sections`）
+- `translated_profile`: 完整的七板块英文译文 JSON
+- `raw_profile`: 原始 Stage 1 七板块结构化 JSON
+- `completeness` & `usage`: 字段完整性校验报告与 API Token / 费用汇总
+- `cases`: 每个病例一套完整的上述对象数组（`N=1` 与 `N>1` 结构一致）
+
+> 默认目录导出模式（不加 `--single-json`）在保持原有 `translated_profiles/`、`section3/`、`persona_patches.json`、`patient_agendas.json` 等全部产物不变的同时，也会在 `--output` 下额外生成一份 `translated_bundle.json`（或通过 `--bundle-out <FILE.json>` 另存指定位置）。
+
+### API 密钥与双后端兼容（OpenAI & OpenRouter）
+
+`translate.py` 与 `tools/generate_one_bundle.py` 按以下顺序自动发现凭据（可通过 `--provider {auto,openai,openrouter}` 显式指定）：
+
+1. 依次在环境变量、仓库根目录 `.env`、`profile_translator/.env`、`patient_simulator/.env` 中检查 **`OPENAI_API_KEY`**。检测到时自动请求 `https://api.openai.com/v1/chat/completions`（默认模型 `gpt-4o`，可通过环境变量/`.env` 中的 `OPENAI_MODEL` 或 `config.json` 的 `openai` 块覆盖），采用标准 OpenAI Strict Structured Outputs（`json_schema` + `strict: true`），不发送任何 OpenRouter 专属字段。
+2. 未设置 `OPENAI_API_KEY` 时，按相同路径顺序检查 **`OPENROUTER_API_KEY`**，100% 保留原有 OpenRouter 模型、推理强度与路由配置。
+3. 当同级生成器为公开版 `synthetic_profile_generator`（使用 `engine/demo_profiles.py`，不含 `evidence_bank.yaml`）时，`EvidenceBank` 与本地补缺模块均会自动优雅降级，仅依赖 Python 标准库即可运行。
+
+---
+
+**正式导出**包括译文 JSON、第 3 节 JSON、九项叙述补丁、患者专属的个人意愿及汇总 `translated_bundle.json`。每例最多五条意愿，条数由档案内容决定。加 `--emit-instances` 会同时生成 `patient.txt`、`therapist.txt` 与 `manifest.json`，可被 `patient_simulator` 直接装载。
 
 - 上游已核对 `synthetic_profile_generator` 2.0.1 的七板块 JSON、`engine/dag_sampler.py::FIELD_VALUES`、`engine/validators.py` 的体征常量和 `evidence_bank.yaml` 2.0.1。
 - 下游契约：`patient_simulator/core/instances.py::load_instances`（manifest 版本字符串、`id` / `category` / `mode` / `max_rounds`、两个 SHA-256、`therapist.txt` 末尾唯一的 `[Opening utterance]` 单段）。

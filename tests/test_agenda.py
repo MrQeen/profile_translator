@@ -18,6 +18,7 @@ from core import agenda, persona, renderer  # noqa: E402
 from core.llm_reviewer import LLMError  # noqa: E402
 from core.translator import TranslationError, load_json, set_path  # noqa: E402
 from test_persona_completion import PersonaTransport, SLOTS  # noqa: E402
+import fixtures as test_fixtures  # noqa: E402
 
 PRIORITIES = [
     "Enjoying a familiar chat at the fish stall.",
@@ -35,8 +36,9 @@ class AgendaTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.config = cli.load_config()
         self.engine = cli.build_translator(self.config, "off")
-        self.profile = load_json(next((MODULE.parent / "synthetic_profile_generator/output/profile")
-                                      .glob("*_SYN-0001_*.json")))
+        samples = MODULE.parent / "synthetic_profile_generator/output/profile"
+        sample_files = sorted(samples.glob("*_SYN-0001_*.json")) if samples.is_dir() else []
+        self.profile = load_json(sample_files[0]) if sample_files else test_fixtures.build_synthetic_profiles(1)[0]
         self.paths = persona.slot_paths(self.engine.routing)
         for key in self.paths:
             set_path(self.profile, key, "")

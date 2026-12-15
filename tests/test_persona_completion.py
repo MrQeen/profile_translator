@@ -14,10 +14,12 @@ from unittest.mock import patch
 
 MODULE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(MODULE))
+sys.path.insert(0, str(MODULE / "tests"))
 
 import translate as cli  # noqa: E402
 from core.llm_reviewer import LLMError  # noqa: E402
 from core.translator import get_path, load_json, set_path  # noqa: E402
+import fixtures as test_fixtures  # noqa: E402
 
 SCHEMA = "acl_sp_manual_6_seeds/1.0"
 WORK = "1_basic_info.pre_stroke_work_and_roles"
@@ -73,7 +75,8 @@ class TestPersonaCompletion(unittest.TestCase):
         shutil.copyfile(MODULE / "spec/clinical_sp_dictionary.json", self.dictionary)
         self.before = self.dictionary.read_bytes()
         samples = MODULE.parent / "synthetic_profile_generator" / "output" / "profile"
-        self.source = load_json(next(samples.glob("*_SYN-0001_*.json")))
+        sample_files = sorted(samples.glob("*_SYN-0001_*.json")) if samples.is_dir() else []
+        self.source = load_json(sample_files[0]) if sample_files else test_fixtures.build_synthetic_profiles(1)[0]
         for field in SLOTS:
             set_path(self.source, field, "")
         self.source["1_basic_info"].pop("name", None)

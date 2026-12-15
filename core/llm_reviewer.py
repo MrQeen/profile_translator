@@ -1,4 +1,4 @@
-"""OpenRouter client and the automatic Drafter -> Gate A (linter) -> Verifier repair loop.
+"""OpenAI / OpenRouter client and the automatic Drafter -> Gate A (linter) -> Verifier repair loop.
 
 Only standard-library modules are required. PyYAML is used for the evidence bank when installed;
 otherwise a small line-based reader extracts each parameter's field, kind and notes.
@@ -8,6 +8,7 @@ writer uses this client with selected synthetic facts. Never log credentials or 
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -19,6 +20,17 @@ from pathlib import Path
 from typing import Callable
 
 from .linter import lint_phrase
+
+DEFAULT_OPENAI_CONFIG = {
+    "base_url": "https://api.openai.com/v1/chat/completions",
+    "api_key_env": "OPENAI_API_KEY",
+    "drafter_model": "gpt-4o",
+    "verifier_model": "gpt-4o",
+    "drafter_temperature": 0.7,
+    "verifier_temperature": 0,
+    "max_repair_rounds": 2,
+    "timeout_seconds": 60,
+}
 
 # --------------------------------------------------------------------------- configuration / secrets
 
@@ -45,7 +57,7 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 
 def find_api_key(env_files: list[Path], var: str = "OPENROUTER_API_KEY") -> str | None:
-    """Environment variable first, then the .env files in order (profile_translator/.env, patient_simulator/.env)."""
+    """Environment variable first, then the .env files in order (.env, profile_translator/.env, patient_simulator/.env)."""
     key = os.environ.get(var, "").strip()
     if key:
         return key
@@ -54,6 +66,94 @@ def find_api_key(env_files: list[Path], var: str = "OPENROUTER_API_KEY") -> str 
         if key:
             return key
     return None
+
+
+def has_configured_var(env_files: list[Path], var: str) -> bool:
+    """Check whether `var` is genuinely populated in os.environ or any configured .env file."""
+    if os.environ.get(var, "").strip():
+        return True
+    return any(bool(read_env_file(p).get(var, "").strip()) for p in env_files)
+
+
+def is_openrouter_url(base_url: str) -> bool:
+    return "openrouter.ai" in str(base_url or "").casefold()
+
+
+def to_openai_strict_schema(schema: dict) -> dict:
+    """Normalize a JSON Schema object for OpenAI Structured Outputs (`strict: True`).
+
+    Ensures every object node specifies `additionalProperties: False` and lists all property
+    keys in `required`, while converting array `minItems`/`maxItems` constraints (which OpenAI's
+    strict schema validator rejects with HTTP 400) into human-readable descriptions.
+    """
+    out = copy.deepcopy(schema)
+
+    def _visit(node: object) -> None:
+        if not isinstance(node, dict):
+            return
+        ntype = node.get("type")
+        if ntype == "object" or "properties" in node:
+            props = node.get("properties")
+            if isinstance(props, dict):
+                node["additionalProperties"] = False
+                node["required"] = list(props.keys())
+                for child in props.values():
+                    _visit(child)
+        if ntype == "array":
+            min_items = node.pop("minItems", None)
+            max_items = node.pop("maxItems", None)
+            notes = []
+            if min_items is not None:
+                notes.append(f"at least {min_items}")
+            if max_items is not None:
+                notes.append(f"at most {max_items}")
+            if notes:
+                hint = f"Array with {' and '.join(notes)} items."
+                existing = str(node.get("description") or "").strip()
+                node["description"] = f"{existing} {hint}".strip() if existing else hint
+            if "items" in node:
+                _visit(node["items"])
+        for key in ("anyOf", "oneOf", "allOf"):
+            if isinstance(node.get(key), list):
+                for item in node[key]:
+                    _visit(item)
+
+    _visit(out)
+    return out
+
+
+def validate_openai_strict_schema(schema: dict) -> list[str]:
+    """Return any violations of OpenAI strict Structured Outputs JSON Schema rules."""
+    issues: list[str] = []
+
+    def _check(node: object, path: str) -> None:
+        if not isinstance(node, dict):
+            issues.append(f"{path}: schema node must be a dict")
+            return
+        ntype = node.get("type")
+        if ntype == "object" or "properties" in node:
+            props = node.get("properties")
+            if not isinstance(props, dict):
+                issues.append(f"{path}: object schema missing 'properties' dict")
+                return
+            if node.get("additionalProperties") is not False:
+                issues.append(f"{path}: object schema must set additionalProperties=False")
+            req = node.get("required")
+            if not isinstance(req, list) or set(req) != set(props.keys()) or len(req) != len(props):
+                issues.append(f"{path}: 'required' must list every key in 'properties'")
+            for k, child in props.items():
+                _check(child, f"{path}.properties.{k}")
+        elif ntype == "array":
+            for bad in ("minItems", "maxItems", "uniqueItems"):
+                if bad in node:
+                    issues.append(f"{path}: '{bad}' is not supported by OpenAI strict schemas")
+            if "items" not in node:
+                issues.append(f"{path}: array schema missing 'items'")
+            else:
+                _check(node["items"], f"{path}.items")
+
+    _check(schema, "$")
+    return issues
 
 
 class LLMError(RuntimeError):
@@ -65,22 +165,24 @@ class LLMError(RuntimeError):
         404: "No matching endpoint. Check model ID, routing and required parameters.",
     }
 
-    def __init__(self, message: str = "OpenRouter request failed", *, status_code: int | None = None):
+    def __init__(self, message: str = "OpenRouter request failed", *, status_code: int | None = None,
+                 provider_name: str = "OpenRouter"):
         self.status_code = status_code
         self.fatal = status_code in self._STOP
         if status_code is not None:
-            message = f"OpenRouter HTTP {status_code}: {self._STOP.get(status_code, 'Request failed.')}"
+            message = f"{provider_name} HTTP {status_code}: {self._STOP.get(status_code, 'Request failed.')}"
         super().__init__(message)
 
 
-def _response_error(error: object) -> LLMError:
-    # OpenRouter may return an error object in an otherwise successful HTTP response.
+def _response_error(error: object, provider_name: str = "OpenRouter") -> LLMError:
+    # Providers may return an error object in an otherwise successful HTTP response.
     code = error.get("code") if isinstance(error, dict) else None
     status = int(code) if re.fullmatch(r"[1-5][0-9]{2}", str(code)) else None
-    return LLMError("OpenRouter returned a provider error", status_code=status)
+    return LLMError(f"{provider_name} returned a provider error", status_code=status, provider_name=provider_name)
 
 
 def urllib_transport(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+    provider_name = "OpenRouter" if is_openrouter_url(url) else "OpenAI"
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
@@ -88,9 +190,9 @@ def urllib_transport(url: str, headers: dict, payload: dict, timeout: float) -> 
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         e.close()
-        raise LLMError(status_code=e.code) from None
+        raise LLMError(status_code=e.code, provider_name=provider_name) from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise LLMError(f"OpenRouter request failed: {type(e).__name__}") from None
+        raise LLMError(f"{provider_name} request failed: {type(e).__name__}", provider_name=provider_name) from None
 
 
 Transport = Callable[[str, dict, dict, float], dict]
@@ -112,9 +214,13 @@ def normalize_reasoning_effort(effort: str | None) -> str | None:
 
 class OpenRouterClient:
     def __init__(self, api_key: str | None, *, base_url: str = "https://openrouter.ai/api/v1/chat/completions",
-                 transport: Transport | None = None, timeout: float = 60.0, app_title: str = "profile_translator"):
+                 transport: Transport | None = None, timeout: float = 60.0, app_title: str = "profile_translator",
+                 provider: str | None = None):
         self._key = api_key
         self.base_url = base_url
+        self.provider = (provider or ("openrouter" if is_openrouter_url(base_url) else "openai")).lower()
+        self.is_openrouter = self.provider == "openrouter"
+        self.provider_label = "OpenRouter" if self.is_openrouter else "OpenAI"
         self.transport = transport or urllib_transport
         self.timeout = timeout
         self.app_title = app_title
@@ -122,34 +228,49 @@ class OpenRouterClient:
         self.usage_records: list[dict] = []
 
     def __repr__(self) -> str:  # never show the key
-        return f"OpenRouterClient(base_url={self.base_url!r}, calls={self.calls})"
+        return f"OpenRouterClient(provider={self.provider!r}, base_url={self.base_url!r}, calls={self.calls})"
 
     def structured(self, *, model: str, messages: list[dict], schema_name: str, schema: dict,
                    temperature: float, reasoning_effort: str | None = None) -> dict:
         if not self._key:
-            raise LLMError("OPENROUTER_API_KEY is not set (environment, profile_translator/.env or patient_simulator/.env)")
+            if self.is_openrouter:
+                raise LLMError("OPENROUTER_API_KEY is not set (environment, .env, profile_translator/.env or patient_simulator/.env)")
+            raise LLMError("OPENAI_API_KEY is not set (set OPENAI_API_KEY in environment or .env; OPENROUTER_API_KEY is also supported)",
+                           provider_name=self.provider_label)
         effort = normalize_reasoning_effort(reasoning_effort)
-        if model.partition(":")[0].casefold() == "minimax/minimax-m4":
-            # M4 offers JSON object mode. Supply the contract in-band and validate locally.
-            response_format = {"type": "json_object"}
-            contract = {"instruction": "Return only a JSON object matching schema. Use the exact required keys. "
-                                       "Do not return a schema, wrapper or Markdown.",
-                        "name": schema_name, "schema": schema}
-            messages = [*messages, {"role": "user", "content": json.dumps(contract, ensure_ascii=False)}]
+        if self.is_openrouter:
+            if model.partition(":")[0].casefold() == "minimax/minimax-m4":
+                # M4 offers JSON object mode. Supply the contract in-band and validate locally.
+                response_format = {"type": "json_object"}
+                contract = {"instruction": "Return only a JSON object matching schema. Use the exact required keys. "
+                                           "Do not return a schema, wrapper or Markdown.",
+                            "name": schema_name, "schema": schema}
+                messages = [*messages, {"role": "user", "content": json.dumps(contract, ensure_ascii=False)}]
+            else:
+                response_format = {"type": "json_schema",
+                                   "json_schema": {"name": schema_name, "strict": True, "schema": schema}}
+            payload = {
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "response_format": response_format,
+                "provider": {"require_parameters": True},
+            }
+            if effort is not None:
+                payload["reasoning"] = {"effort": effort}
+            headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
+                       "X-Title": self.app_title}
         else:
+            strict_schema = to_openai_strict_schema(schema)
             response_format = {"type": "json_schema",
-                               "json_schema": {"name": schema_name, "strict": True, "schema": schema}}
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "response_format": response_format,
-            "provider": {"require_parameters": True},
-        }
-        if effort is not None:
-            payload["reasoning"] = {"effort": effort}
-        headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
-                   "X-Title": self.app_title}
+                               "json_schema": {"name": schema_name, "strict": True, "schema": strict_schema}}
+            payload = {
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "response_format": response_format,
+            }
+            headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
         self.calls += 1
         record = {"model": model, "step": {"sp_phrase_draft": "drafter", "sp_phrase_review": "verifier"}.get(schema_name, schema_name), "prompt_tokens": None, "completion_tokens": None,
                   "cost_usd": None, "ok": False}
@@ -160,32 +281,37 @@ class OpenRouterClient:
             raise
         except urllib.error.HTTPError as e:
             e.close()
-            raise LLMError(status_code=e.code) from None
+            raise LLMError(status_code=e.code, provider_name=self.provider_label) from None
         except Exception as e:  # noqa: BLE001 - mock or network transports
-            raise LLMError(f"transport failure: {type(e).__name__}") from None
+            raise LLMError(f"transport failure: {type(e).__name__}", provider_name=self.provider_label) from None
         usage = resp.get("usage") if isinstance(resp, dict) else None
         if isinstance(usage, dict):
-            # OpenRouter returns usage (including cost in USD credits) on every chat completion.
+            # OpenRouter returns cost in USD credits; OpenAI returns prompt_tokens and completion_tokens.
             record["prompt_tokens"] = usage.get("prompt_tokens")
             record["completion_tokens"] = usage.get("completion_tokens")
             cost = usage.get("cost")
             record["cost_usd"] = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
         if isinstance(resp, dict) and resp.get("error"):
-            raise _response_error(resp["error"])
+            raise _response_error(resp["error"], self.provider_label)
         try:
             choice = resp["choices"][0]
             if choice.get("error"):
-                raise _response_error(choice["error"])
+                raise _response_error(choice["error"], self.provider_label)
             content = choice["message"]["content"]
             if isinstance(content, list):
                 content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
             parsed = json.loads(content)
         except (AttributeError, KeyError, IndexError, TypeError, json.JSONDecodeError):
-            raise LLMError(f"unexpected response from model {model} (no JSON content)") from None
+            raise LLMError(f"unexpected response from model {model} (no JSON content)",
+                           provider_name=self.provider_label) from None
         if not isinstance(parsed, dict):
-            raise LLMError(f"unexpected response from model {model} (expected a JSON object)")
+            raise LLMError(f"unexpected response from model {model} (expected a JSON object)",
+                           provider_name=self.provider_label)
         record["ok"] = True
         return parsed
+
+
+LLMClient = OpenRouterClient
 
 
 def summarize_usage(records: list[dict]) -> dict:
@@ -214,16 +340,16 @@ def summarize_usage_flat(records: list[dict]) -> dict:
             "cost_reported_calls": len(costs)}
 
 
-def format_cost_line(summary: dict, label: str = "profile_translator") -> str:
+def format_cost_line(summary: dict, label: str = "profile_translator", provider_label: str = "OpenRouter") -> str:
     calls = summary["api_calls"]
     cost = summary["cost_usd"]
     if cost is None:
-        money = "N/A (OpenRouter reported no cost)"
+        money = f"N/A ({provider_label} reported no cost)"
     else:
         money = f"${cost:.6f} USD"
         if summary["cost_reported_calls"] < calls:
             money += f" (subtotal: cost reported for {summary['cost_reported_calls']}/{calls} calls)"
-    return (f"[{label}] Total OpenRouter cost: {money} | {calls} API call(s), "
+    return (f"[{label}] Total {provider_label} cost: {money} | {calls} API call(s), "
             f"{summary.get('prompt_tokens', 0):,} prompt + {summary.get('completion_tokens', 0):,} completion tokens")
 
 
@@ -231,21 +357,34 @@ def format_cost_line(summary: dict, label: str = "profile_translator") -> str:
 
 
 def _load_yaml_params(path: Path) -> dict:
+    p = Path(path)
+    if not p.is_file():
+        return {}
     try:
         import yaml  # type: ignore
     except ImportError:
-        return _fallback_params(path)
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        return _fallback_params(p)
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except OSError:
+        return {}
     return data.get("parameters") or {}
 
 
 def _fallback_params(path: Path) -> dict:
     """Pure standard-library reader: parameters.<id>.field / kind and every note text (single or folded lines)."""
     params: dict[str, dict] = {}
+    p = Path(path)
+    if not p.is_file():
+        return params
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return params
     in_params = False
     current = None
     note_indent = None
-    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+    for raw in lines:
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
         indent = len(raw) - len(raw.lstrip(" "))
@@ -298,7 +437,7 @@ class EvidenceBank:
     def params(self) -> dict:
         if self._params is None:
             self._params = {}
-            if self.path and self.path.exists():
+            if self.path and self.path.is_file():
                 self._params = _load_yaml_params(self.path)
         return self._params
 

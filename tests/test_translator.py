@@ -19,6 +19,7 @@ from pathlib import Path
 MODULE_DIR = Path(__file__).resolve().parents[1]
 WORKSPACE = MODULE_DIR.parent
 sys.path.insert(0, str(MODULE_DIR))
+sys.path.insert(0, str(MODULE_DIR / "tests"))
 
 import translate as cli  # noqa: E402
 from core import renderer, scale_templates  # noqa: E402
@@ -26,8 +27,13 @@ from core.linter import find_gendered_words, lint_phrase  # noqa: E402
 from core.llm_reviewer import EvidenceBank, LLMError, OpenRouterClient, _fallback_params, find_api_key  # noqa: E402
 from core.translator import (SECTION_KEYS, DictionaryStore, UnresolvedValueError, case_content, iter_leaves,  # noqa: E402
                              load_generator_vocabulary, load_json)
+import fixtures as test_fixtures  # noqa: E402
 
-PROFILE_DIR = WORKSPACE / "synthetic_profile_generator" / "output" / "profile"
+_WS_PROFILE_DIR = WORKSPACE / "synthetic_profile_generator" / "output" / "profile"
+if _WS_PROFILE_DIR.is_dir() and any(_WS_PROFILE_DIR.glob("*.json")):
+    PROFILE_DIR = _WS_PROFILE_DIR
+else:
+    PROFILE_DIR = test_fixtures.populate_profile_dir(Path(tempfile.mkdtemp(prefix="pt_fixture_profiles_")))
 CONFIG = cli.load_config()
 ROUTING = load_json(MODULE_DIR / "spec" / "field_routing.json")
 TIER0 = {"0A", "0B", "0C"}
@@ -95,10 +101,12 @@ class TempWorkspaceMixin:
         config["paths"]["env_files"] = []
         import os
         old = os.environ.get("OPENROUTER_API_KEY")
+        old_oa = os.environ.pop("OPENAI_API_KEY", None)
         os.environ["OPENROUTER_API_KEY"] = "translator-transport-test-token"
         self.addCleanup(lambda: os.environ.pop("OPENROUTER_API_KEY", None) if old is None
                         else os.environ.__setitem__("OPENROUTER_API_KEY", old))
-        t = cli.build_translator(config, mode, transport=transport, dictionary_path=dict_path)
+        self.addCleanup(lambda: None if old_oa is None else os.environ.__setitem__("OPENAI_API_KEY", old_oa))
+        t = cli.build_translator(config, mode, transport=transport, dictionary_path=dict_path, provider="openrouter")
         return t, dict_path
 
 
@@ -367,17 +375,32 @@ class TestBatchOffline(unittest.TestCase, TempWorkspaceMixin):
                 self.assertIn("No hypertension, hyperlipidaemia or diabetes recorded", pt)
 
     def test_simulator_loads_instances_subprocess(self):
-        import subprocess
-        code = ("import sys,json; sys.path.insert(0, sys.argv[1]); from core.instances import load_instances; "
-                "r = load_instances(sys.argv[2]); print(json.dumps([[i['id'], i['modified'], i['opening']] for i in r]))")
-        res = subprocess.run([sys.executable, "-B", "-c", code, str(WORKSPACE / "patient_simulator"), str(self.inst)],
-                             capture_output=True, text=True, cwd=str(WORKSPACE / "patient_simulator"))
-        self.assertEqual(res.returncode, 0, res.stderr)
-        data = json.loads(res.stdout)
-        self.assertEqual(len(data), self.summary["profiles"])
-        for iid, modified, opening in data:
-            self.assertFalse(modified)
-            self.assertTrue(opening)
+        sim_dir = WORKSPACE / "patient_simulator"
+        if (sim_dir / "core" / "instances.py").is_file():
+            import subprocess
+            code = ("import sys,json; sys.path.insert(0, sys.argv[1]); from core.instances import load_instances; "
+                    "r = load_instances(sys.argv[2]); print(json.dumps([[i['id'], i['modified'], i['opening']] for i in r]))")
+            res = subprocess.run([sys.executable, "-B", "-c", code, str(sim_dir), str(self.inst)],
+                                 capture_output=True, text=True, cwd=str(sim_dir))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            self.assertEqual(len(data), self.summary["profiles"])
+            for iid, modified, opening in data:
+                self.assertFalse(modified)
+                self.assertTrue(opening)
+        else:
+            import hashlib
+            manifest = load_json(self.inst / "manifest.json")
+            self.assertTrue(isinstance(manifest.get("version"), str) and manifest["version"].strip())
+            self.assertEqual(len(manifest["instances"]), self.summary["profiles"])
+            for entry in manifest["instances"]:
+                iid = entry["id"]
+                for role in ("patient", "therapist"):
+                    raw = (self.inst / iid / f"{role}.txt").read_bytes()
+                    self.assertEqual(hashlib.sha256(raw).hexdigest(), entry[f"{role}_sha256"])
+                t_lines = (self.inst / iid / "therapist.txt").read_text(encoding="utf-8").splitlines()
+                self.assertEqual(t_lines.count("[Opening utterance]"), 1)
+                self.assertTrue(t_lines[-1].strip())
 
     def test_offline_unknown_value_is_strict(self):
         prof = copy.deepcopy(profiles()[0][1])
@@ -501,7 +524,7 @@ class TestSelfReviewLoop(unittest.TestCase, TempWorkspaceMixin):
         self.assertTrue(saved["review_trace"])
         # A fresh translator reading the updated dictionary makes no API call for the same value.
         mock2 = MockTransport()
-        t2 = cli.build_translator(CONFIG, "auto", transport=mock2, dictionary_path=dict_path)
+        t2 = cli.build_translator(CONFIG, "auto", transport=mock2, dictionary_path=dict_path, provider="openrouter")
         tr2, audit2 = t2.translate(prof)
         self.assertEqual(audit2["api_calls"], 0)
         self.assertEqual(mock2.calls, [])
@@ -694,7 +717,7 @@ class TestSecretsAndSvg(unittest.TestCase):
             seen.append(payload)
             return {"choices": [{"message": {"content": "{}"}}], "usage": {}}
 
-        client = OpenRouterClient("sk-or-test", transport=ok_transport)
+        client = OpenRouterClient("translator-effort-test-token", transport=ok_transport)
         client.structured(model="m", messages=[], schema_name="x", schema={}, temperature=0)
         self.assertNotIn("reasoning", seen[-1])
         client.structured(model="m", messages=[], schema_name="x", schema={}, temperature=0, reasoning_effort="max")
@@ -730,8 +753,11 @@ class TestSecretsAndSvg(unittest.TestCase):
         mock = MockTransport(drafts=[GOOD_LENGTH],
                              verdicts=[{"verdict": "pass", "issues": [], "revised_phrase": GOOD_LENGTH}])
         import os
-        os.environ.setdefault("OPENROUTER_API_KEY", "translator-usage-test-token")
-        t = cli.build_translator(CONFIG, "auto", transport=mock, dictionary_path=dict_path)
+        old = os.environ.get("OPENROUTER_API_KEY")
+        os.environ["OPENROUTER_API_KEY"] = "translator-usage-test-token"
+        self.addCleanup(lambda: os.environ.pop("OPENROUTER_API_KEY", None) if old is None
+                        else os.environ.__setitem__("OPENROUTER_API_KEY", old))
+        t = cli.build_translator(CONFIG, "auto", transport=mock, dictionary_path=dict_path, provider="openrouter")
         src = out / "in"
         src.mkdir()
         prof = copy.deepcopy(profiles()[0][1])
@@ -765,6 +791,18 @@ class TestSecretsAndSvg(unittest.TestCase):
 
     def test_evidence_bank_definitions_with_and_without_pyyaml(self):
         path = WORKSPACE / "synthetic_profile_generator" / "evidence_bank.yaml"
+        if not path.is_file():
+            tmp = Path(tempfile.mkdtemp(prefix="pt_eb_"))
+            self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+            path = tmp / "evidence_bank.yaml"
+            path.write_text(
+                "parameters:\n"
+                "  stroke.strategic_location:\n"
+                "    field: 2_stroke_severity_course.strategic_location\n"
+                "    kind: table\n"
+                "    note: 'WEAVER2021 strategic infarct locations'\n",
+                encoding="utf-8",
+            )
         bank = EvidenceBank(path)
         d = bank.definition("2_stroke_severity_course.strategic_location")
         self.assertIn("table", d["kind"])
